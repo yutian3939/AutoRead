@@ -74,6 +74,9 @@ object Pronouncer {
         return out
     }
 
+    /** 供情景对话的 TTS 复用：把 mp3 文件解码成 48k 单声道 PCM16。 */
+    fun decodeFileToPcm48k(file: File): ShortArray = decodeAndResample(file)
+
     private fun decodeAndResample(mp3: File): ShortArray {
         val extractor = MediaExtractor()
         extractor.setDataSource(mp3.absolutePath)

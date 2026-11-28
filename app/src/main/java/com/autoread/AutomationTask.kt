@@ -23,11 +23,36 @@ interface AutomationTask {
 /** 流程注册表：UI 只依赖这里，新增流程时改一行即可。 */
 object TaskRegistry {
     val tasks: List<AutomationTask> = listOf(
-        ChaoxingWordTask
+        ChaoxingWordTask,
+        ChaoxingDialogueTask
     )
 }
 
 /** 学习通「单词跟读」流程，底层复用现有的 Runner。 */
+/** 学习通「情景对话」流程：AI 生成英文回复，TTS 注入麦克风。 */
+object ChaoxingDialogueTask : AutomationTask {
+    override val id: String = "chaoxing-dialogue"
+    override val title: String = "学习通 · 情景对话"
+    override val description: String =
+        "读取情景与对方发言，调用 OpenAI 兼容接口生成英文回复，TTS 注入麦克风后长按说话"
+
+    override fun isRunning(): Boolean = DialogueRunner.isRunning()
+
+    override fun start(context: Context) {
+        DialogueRunner.start(context)
+    }
+
+    override fun stop() {
+        DialogueRunner.stop()
+    }
+
+    override fun addLogListener(listener: (String) -> Unit) = LogBus.addListener(listener)
+
+    override fun removeLogListener(listener: (String) -> Unit) = LogBus.removeListener(listener)
+
+    override fun recentLogs(): List<String> = LogBus.recentLines()
+}
+
 object ChaoxingWordTask : AutomationTask {
     override val id: String = "chaoxing-word"
     override val title: String = "学习通 · 单词跟读"

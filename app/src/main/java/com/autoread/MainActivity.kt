@@ -67,10 +67,12 @@ class MainActivity : AppCompatActivity() {
             },
             onLog = { task -> showLog(task) },
             onOpen = { task ->
-                startActivity(
-                    Intent(this, SettingsActivity::class.java)
-                        .putExtra(SettingsActivity.EXTRA_TASK_ID, task.id)
-                )
+                val target = if (task.id == "chaoxing-dialogue") {
+                    DialogueSettingsActivity::class.java
+                } else {
+                    SettingsActivity::class.java
+                }
+                startActivity(Intent(this, target).putExtra("task_id", task.id))
             }
         )
         findViewById<RecyclerView>(R.id.task_list).apply {

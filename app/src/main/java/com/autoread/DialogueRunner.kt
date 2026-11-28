@@ -1,0 +1,356 @@
+package com.autoread
+
+import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.graphics.Path
+import android.graphics.Rect
+import android.provider.Settings
+import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 情景对话自动化：读页面 → 调 OpenAI 兼容接口生成英文回复 → TTS 注入虚拟麦 → 长按说话。
+ */
+object DialogueRunner {
+    private const val TAG = "AutoRead.Dialogue"
+
+    @Volatile
+    private var running = false
+
+    private var thread: Thread? = null
+
+    fun isRunning(): Boolean = running
+
+    fun start(context: Context) {
+        if (running) return
+        running = true
+        thread = Thread({ loop(context.applicationContext) }, "dialogue-runner").apply { start() }
+    }
+
+    fun stop() {
+        running = false
+        log("已停止")
+    }
+
+    private fun loop(ctx: Context) {
+        val baseUrl = DialogueSettings.baseUrl(ctx)
+        val apiKey = DialogueSettings.apiKey(ctx)
+        val model = DialogueSettings.model(ctx)
+        val systemPrompt = DialogueSettings.prompt(ctx)
+        val rounds = DialogueSettings.rounds(ctx)
+        val ttsModel = DialogueSettings.ttsModel(ctx)
+        val voice = DialogueSettings.voice(ctx)
+
+        log("情景对话启动：轮数=$rounds，模型=$model，TTS=$ttsModel/$voice")
+        if (apiKey.isBlank()) {
+            log("未填写 API Key，请在设置里填写")
+            finish()
+            return
+        }
+        if (!ensureEngine(ctx)) {
+            finish()
+            return
+        }
+
+        for (round in 1..rounds) {
+            if (!running) break
+            val svc = waitForService() ?: run {
+                log("无障碍服务未连接")
+                break
+            }
+            val pageText = readEnglishTexts(svc)
+            if (pageText.isEmpty()) {
+                log("页面没有可读的英文内容")
+                sleep(1000)
+                continue
+            }
+            val userPrompt = buildUserPrompt(pageText)
+            log("第 $round 轮：请求回复…")
+            val reply = requestChat(baseUrl, apiKey, model, systemPrompt, userPrompt)
+            if (reply.isNullOrBlank()) {
+                log("生成回复失败")
+                break
+            }
+            log("AI 回复：$reply")
+
+            val pcm = requestTts(baseUrl, apiKey, ttsModel, voice, reply)
+            if (pcm == null || pcm.isEmpty()) {
+                log("TTS 失败（检查接口是否支持 /audio/speech）")
+                break
+            }
+
+            val before = readEnglishTexts(svc).toSet()
+            val button = findButton(svc, "长按说话")
+            val x = button?.centerX() ?: (svc.resources.displayMetrics.widthPixels / 2)
+            val y = button?.centerY() ?: (svc.resources.displayMetrics.heightPixels * 94 / 100)
+            val holdMs = ((pcm.size * 1000L) / MicInjector.SAMPLE_RATE + 900L)
+                .coerceIn(2500L, 9000L)
+
+            log("长按说话 ${holdMs}ms @($x,$y)")
+            MicInjector.playPcm(pcm)
+            sleep(60)
+            longPress(svc, x, y, holdMs)
+            sleep(holdMs + 300)
+
+            if (waitNewText(svc, before, 15_000)) {
+                log("已收到对方新回复")
+            } else {
+                log("等待对方回复超时")
+            }
+            sleep(600)
+        }
+        finish()
+    }
+
+    private fun finish() {
+        running = false
+        log("情景对话结束")
+    }
+
+    // ------------------------------------------------------------ engine
+
+    private fun ensureEngine(ctx: Context): Boolean {
+        if (!Elevation.isElevated) {
+            log("Shizuku 提权…")
+            val ok = kotlinx.coroutines.runBlocking {
+                Elevation.elevate(ctx, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO))
+            }
+            if (!ok) {
+                log("提权失败，请检查 Shizuku")
+                return false
+            }
+        }
+        if (!MicInjector.isDeployed) {
+            val r = MicInjector.start(ctx)
+            if (r.isFailure) {
+                log("虚拟麦启动失败：${r.exceptionOrNull()?.message}")
+                return false
+            }
+            Elevation.release()
+            sleep(1200)
+        }
+        if (AutoAccessibilityService.instance == null) {
+            rebindAccessibility(ctx)
+            var waited = 0
+            while (waited < 6000 && AutoAccessibilityService.instance == null && running) {
+                sleep(400)
+                waited += 400
+            }
+        }
+        return AutoAccessibilityService.instance != null
+    }
+
+    private fun rebindAccessibility(ctx: Context) {
+        val expected = ctx.packageName + "/" + AutoAccessibilityService::class.java.name
+        val cr = ctx.contentResolver
+        val current = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+        val others = current.split(':').filter { it.isNotBlank() && it != expected }
+        val off = others.joinToString(":")
+        val on = if (off.isBlank()) expected else "$off:$expected"
+        val exec = com.indidevs.android.shellom.integrations.shizuku.ShizukuExecutor(autoRequestPermission = false)
+        runCatching {
+            kotlinx.coroutines.runBlocking {
+                exec.execute("settings put secure enabled_accessibility_services '$off'")
+            }
+            sleep(300)
+            kotlinx.coroutines.runBlocking {
+                exec.execute("settings put secure enabled_accessibility_services '$on'")
+                exec.execute("settings put secure accessibility_enabled 1")
+            }
+        }
+        log("已通过 Shizuku 重绑无障碍")
+    }
+
+    private fun waitForService(): AutoAccessibilityService? {
+        var waited = 0
+        while (waited < 5000 && running) {
+            AutoAccessibilityService.instance?.let { return it }
+            sleep(300)
+            waited += 300
+        }
+        return AutoAccessibilityService.instance
+    }
+
+    // ------------------------------------------------------------ page
+
+    private fun readEnglishTexts(svc: AutoAccessibilityService): List<String> {
+        val root = svc.rootInActiveWindow ?: return emptyList()
+        val width = svc.resources.displayMetrics.widthPixels
+        val out = ArrayList<String>()
+        collect(root, out, width)
+        return out
+    }
+
+    private fun collect(node: AccessibilityNodeInfo?, out: MutableList<String>, width: Int) {
+        if (node == null) return
+        val t = node.text?.toString()?.trim()
+        if (!t.isNullOrEmpty() && node.isVisibleToUser && t.length > 15) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            val hasLatin = t.any { it in 'a'..'z' || it in 'A'..'Z' }
+            val hasCjk = t.any { it in CJK }
+            if (hasLatin && !hasCjk && r.width() > 0 && r.left >= 0 && r.right <= width) {
+                out.add(t)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            collect(node.getChild(i), out, width)
+        }
+    }
+
+    private fun findButton(svc: AutoAccessibilityService, label: String): Rect? {
+        val root = svc.rootInActiveWindow ?: return null
+        return findButtonIn(root, label)
+    }
+
+    private fun findButtonIn(node: AccessibilityNodeInfo?, label: String): Rect? {
+        if (node == null) return null
+        val t = node.text?.toString()
+        if (!t.isNullOrEmpty() && t.contains(label) && node.isVisibleToUser) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0) return r
+        }
+        for (i in 0 until node.childCount) {
+            findButtonIn(node.getChild(i), label)?.let { return it }
+        }
+        return null
+    }
+
+    private fun waitNewText(
+        svc: AutoAccessibilityService,
+        before: Set<String>,
+        timeoutMs: Long
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline && running) {
+            sleep(500)
+            val now = readEnglishTexts(svc).toSet()
+            if (now.any { it !in before }) return true
+        }
+        return false
+    }
+
+    private fun buildUserPrompt(texts: List<String>): String {
+        val contextText = texts.takeLast(6).joinToString("\n")
+        return "页面内容（情景说明与对方的话）：\n$contextText\n\n请给出我方下一条英文回复。"
+    }
+
+    // ------------------------------------------------------------ http
+
+    private fun endpoint(baseUrl: String, path: String): String {
+        val base = baseUrl.trim().trimEnd('/')
+        return "$base/$path"
+    }
+
+    private fun requestChat(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        userPrompt: String
+    ): String? = runCatching {
+        val url = URL(endpoint(baseUrl, "chat/completions"))
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 30000
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        val messages = JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", systemPrompt))
+            put(JSONObject().put("role", "user").put("content", userPrompt))
+        }
+        val body = JSONObject()
+            .put("model", model)
+            .put("messages", messages)
+            .put("temperature", 0.7)
+            .toString()
+        conn.outputStream.use { it.write(body.toByteArray()) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        if (code !in 200..299) {
+            log("chat 接口 HTTP $code：${text.take(160)}")
+            return null
+        }
+        val content = JSONObject(text)
+            .getJSONArray("choices")
+            .getJSONObject(0)
+            .getJSONObject("message")
+            .getString("content")
+        content.trim().trim('"')
+    }.getOrElse {
+        log("chat 请求失败：${it.message}")
+        null
+    }
+
+    private fun requestTts(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        voice: String,
+        text: String
+    ): ShortArray? = runCatching {
+        val url = URL(endpoint(baseUrl, "audio/speech"))
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 30000
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer $apiKey")
+        }
+        val body = JSONObject()
+            .put("model", model)
+            .put("input", text)
+            .put("voice", voice)
+            .put("response_format", "mp3")
+            .toString()
+        conn.outputStream.use { it.write(body.toByteArray()) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            log("tts 接口 HTTP $code：${err.take(160)}")
+            return null
+        }
+        val bytes = conn.inputStream.use { it.readBytes() }
+        val file = File(System.getProperty("java.io.tmpdir"), "tts_${System.currentTimeMillis()}.mp3")
+        file.writeBytes(bytes)
+        val pcm = Pronouncer.decodeFileToPcm48k(file)
+        runCatching { file.delete() }
+        pcm
+    }.getOrElse {
+        log("tts 请求失败：${it.message}")
+        null
+    }
+
+    // ------------------------------------------------------------ gesture
+
+    private fun longPress(svc: AutoAccessibilityService, x: Int, y: Int, durationMs: Long) {
+        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun sleep(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (_: InterruptedException) {
+        }
+    }
+
+    private fun log(msg: String) {
+        Log.i(TAG, msg)
+        LogBus.emit(msg)
+    }
+
+    private val CJK = "的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种开美总从无情己面最女但现前些所同日手又行意动方期它头经长儿回位分爱老因很给名法间斯知世什两次使身者被高已亲其进此话常与活正感".toSet()
+}
