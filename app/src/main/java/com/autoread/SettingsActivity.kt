@@ -35,6 +35,7 @@ class SettingsActivity : AppCompatActivity() {
             if (fromUser) {
                 valueText.text = "${value.toInt()} 分"
                 TaskSettings.setMinScore(this, value.toDouble())
+                updateHint()
             }
         }
 
@@ -42,11 +43,24 @@ class SettingsActivity : AppCompatActivity() {
         review.isChecked = TaskSettings.reviewAfterComplete(this)
         review.setOnCheckedChangeListener { _, checked ->
             TaskSettings.setReviewAfterComplete(this, checked)
+            updateHint()
         }
 
+        val autoSubmit = findViewById<MaterialSwitch>(R.id.switch_submit)
+        autoSubmit.isChecked = TaskSettings.autoSubmit(this)
+        autoSubmit.setOnCheckedChangeListener { _, checked ->
+            TaskSettings.setAutoSubmit(this, checked)
+            updateHint()
+        }
+
+        updateHint()
+    }
+
+    private fun updateHint() {
         findViewById<TextView>(R.id.text_hint).text =
             "当前设置：≥${TaskSettings.minScore(this).toInt()} 分视为通过；" +
-                if (TaskSettings.reviewAfterComplete(this)) "完成后会回读低分词" else "完成后直接停止"
+                (if (TaskSettings.reviewAfterComplete(this)) "完成后回读低分词" else "完成后停止") +
+                (if (TaskSettings.autoSubmit(this)) "；完成后自动提交" else "；不自动提交")
     }
 
     companion object {

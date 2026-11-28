@@ -32,6 +32,9 @@ object Runner {
     private var reviewAfterComplete: Boolean = false
 
     @Volatile
+    private var autoSubmit: Boolean = false
+
+    @Volatile
     var dryRun: Boolean = true
 
     @Volatile
@@ -60,7 +63,8 @@ object Runner {
         this.maxWords = maxWords
         this.threshold = TaskSettings.minScore(context)
         this.reviewAfterComplete = TaskSettings.reviewAfterComplete(context)
-        log("设置：最低分 ${threshold.toInt()}，完成后回读=${reviewAfterComplete}")
+        this.autoSubmit = TaskSettings.autoSubmit(context)
+        log("设置：最低分 ${threshold.toInt()}，回读=${reviewAfterComplete}，自动提交=$autoSubmit")
         running = true
         thread = Thread({ loop(context.applicationContext) }, "word-runner").apply { start() }
     }
@@ -131,8 +135,14 @@ object Runner {
 
             if (page.completed) {
                 log("检测到「你已完成全部练习」")
-                if (reviewAfterComplete && !dryRun) {
+                if (dryRun) {
+                    break
+                }
+                if (reviewAfterComplete) {
                     reviewLowWords(ctx, svc)
+                }
+                if (autoSubmit) {
+                    submitCompletion(svc)
                 } else {
                     log("停止（不自动提交）")
                 }
@@ -285,6 +295,72 @@ object Runner {
         log("3 次后仍未达到 ${threshold.toInt()} 分，翻页")
         turnPage(svc, readPage(svc).index)
         return true
+    }
+
+    /** 完成后提交：回到完成页并点击「查看总结评价」。 */
+    private fun submitCompletion(svc: AutoAccessibilityService) {
+        var guard = 0
+        while (guard++ < 40 && running) {
+            val p = readPageFresh(svc)
+            if (p.completed) break
+            if (!clickNextArrow(svc)) break
+            sleep(1200)
+        }
+        sleep(900)
+        val clicked = clickText(svc, listOf("查看总结评价", "总结评价"))
+        if (!clicked) {
+            log("未找到「查看总结评价」入口，未提交")
+            return
+        }
+        log("已点击「查看总结评价」提交")
+        sleep(1500)
+        if (clickText(svc, listOf("确认提交", "确认", "确定"))) {
+            log("已点击确认提交")
+        }
+    }
+
+    private fun clickText(svc: AutoAccessibilityService, texts: List<String>): Boolean {
+        val root = svc.rootInActiveWindow ?: return false
+        val screenWidth = svc.resources.displayMetrics.widthPixels
+        for (t in texts) {
+            val node = findTextNode(root, t, screenWidth) ?: continue
+            if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+                return true
+            }
+            var parent = node.parent
+            var depth = 0
+            while (parent != null && depth < 3) {
+                if (parent.isClickable &&
+                    runCatching {
+                        parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }.getOrDefault(false)
+                ) {
+                    return true
+                }
+                parent = parent.parent
+                depth++
+            }
+        }
+        return false
+    }
+
+    private fun findTextNode(
+        node: AccessibilityNodeInfo?,
+        text: String,
+        screenWidth: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val t = node.text?.toString()
+        if (!t.isNullOrEmpty() && t.contains(text) && node.isVisibleToUser) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.left >= 0 && r.right <= screenWidth) return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findTextNode(node.getChild(i), text, screenWidth)
+            if (found != null) return found
+        }
+        return null
     }
 
     /** 全部完成后的回读：向前逐页检查，低于阈值的单词重新朗读。 */
