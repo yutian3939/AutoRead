@@ -65,7 +65,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 handler.postDelayed({ refreshStatus(); adapter.refresh() }, 300)
             },
-            onLog = { task -> showLog(task) }
+            onLog = { task -> showLog(task) },
+            onOpen = { task ->
+                startActivity(
+                    Intent(this, SettingsActivity::class.java)
+                        .putExtra(SettingsActivity.EXTRA_TASK_ID, task.id)
+                )
+            }
         )
         findViewById<RecyclerView>(R.id.task_list).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)

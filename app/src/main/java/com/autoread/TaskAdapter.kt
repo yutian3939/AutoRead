@@ -10,7 +10,8 @@ import com.google.android.material.button.MaterialButton
 class TaskAdapter(
     private val tasks: List<AutomationTask>,
     private val onToggle: (AutomationTask) -> Unit,
-    private val onLog: (AutomationTask) -> Unit
+    private val onLog: (AutomationTask) -> Unit,
+    private val onOpen: (AutomationTask) -> Unit
 ) : RecyclerView.Adapter<TaskAdapter.VH>() {
 
     class VH(view: View) : RecyclerView.ViewHolder(view) {
@@ -39,6 +40,7 @@ class TaskAdapter(
         holder.toggle.text = if (running) "停止" else "开始"
         holder.toggle.setOnClickListener { onToggle(task) }
         holder.log.setOnClickListener { onLog(task) }
+        holder.itemView.setOnClickListener { onOpen(task) }
     }
 
     override fun getItemCount(): Int = tasks.size

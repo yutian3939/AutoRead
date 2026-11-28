@@ -31,7 +31,7 @@ object TaskRegistry {
 object ChaoxingWordTask : AutomationTask {
     override val id: String = "chaoxing-word"
     override val title: String = "学习通 · 单词跟读"
-    override val description: String = "读取当前单词、注入发音、长按录音；≥80 等自动翻页，<80 手动翻页"
+    override val description: String = "读取当前单词、注入发音、长按录音；低于阈值重读，达到阈值等自动翻页（阈值可在设置里改）"
 
     override fun isRunning(): Boolean = Runner.isRunning()
 

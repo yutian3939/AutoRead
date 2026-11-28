@@ -20,10 +20,16 @@ import android.view.accessibility.AccessibilityNodeInfo
  */
 object Runner {
     private const val TAG = "AutoRead.Runner"
-    private const val HIGH_SCORE = 80.0
+    private const val DEFAULT_MIN_SCORE = 80.0
 
     @Volatile
     private var running = false
+
+    @Volatile
+    private var threshold: Double = DEFAULT_MIN_SCORE
+
+    @Volatile
+    private var reviewAfterComplete: Boolean = false
 
     @Volatile
     var dryRun: Boolean = true
@@ -52,6 +58,9 @@ object Runner {
         if (running) return
         this.dryRun = dryRun
         this.maxWords = maxWords
+        this.threshold = TaskSettings.minScore(context)
+        this.reviewAfterComplete = TaskSettings.reviewAfterComplete(context)
+        log("设置：最低分 ${threshold.toInt()}，完成后回读=${reviewAfterComplete}")
         running = true
         thread = Thread({ loop(context.applicationContext) }, "word-runner").apply { start() }
     }
@@ -114,14 +123,19 @@ object Runner {
                 continue
             }
 
-            val page = readPage(svc)
+            var page = readPage(svc)
             if (page.word == null) {
                 sleep(600)
                 continue
             }
 
             if (page.completed) {
-                log("检测到「你已完成全部练习」→ 全部完成，停止（不自动提交）")
+                log("检测到「你已完成全部练习」")
+                if (reviewAfterComplete && !dryRun) {
+                    reviewLowWords(ctx, svc)
+                } else {
+                    log("停止（不自动提交）")
+                }
                 break
             }
 
@@ -143,15 +157,15 @@ object Runner {
                     continue
                 }
                 val score = p2.score
-                if (score >= HIGH_SCORE) {
-                    log("第 ${p2.index}/${p2.total} 词 ${p2.word} 已有 $score 分 ≥80，跳过")
-                } else {
-                    log("第 ${p2.index}/${p2.total} 词 ${p2.word} 已有 $score 分 <80，翻页")
+                if (score >= threshold) {
+                    log("第 ${p2.index}/${p2.total} 词 ${p2.word} 已有 $score 分 ≥ ${threshold.toInt()}，跳过")
+                    turnPage(svc, p2.index)
+                    submitted++
+                    if (limitReached(submitted)) break
+                    continue
                 }
-                turnPage(svc, p2.index)
-                submitted++
-                if (limitReached(submitted)) break
-                continue
+                log("第 ${p2.index}/${p2.total} 词 ${p2.word} 已有 $score 分 < ${threshold.toInt()}，重读")
+                page = p2
             }
 
             // 未读 → 朗读：先取发音（网络/缓存），同时把等待示范读音的时间重叠进去
@@ -225,7 +239,8 @@ object Runner {
         ctx: Context,
         svc: AutoAccessibilityService,
         page: Page,
-        pcm: ShortArray
+        pcm: ShortArray,
+        expectAdvance: Boolean = true
     ): Boolean {
         val word = page.word ?: return false
 
@@ -234,7 +249,8 @@ object Runner {
         repeat(3) { i ->
             if (!running) return false
             val cur = readPage(svc)
-            if (cur.score != null || cur.completed) return true
+            if (cur.completed) return true
+            if (cur.score != null && cur.score >= threshold) return true
 
             val width = svc.resources.displayMetrics.widthPixels
             val height = svc.resources.displayMetrics.heightPixels
@@ -250,10 +266,15 @@ object Runner {
 
             when (val outcome = waitScore(svc, page, beforeSig, 12_000)) {
                 is Outcome.Advanced -> {
-                    log("已自动翻页（≥80）")
+                    log("已自动翻页（≥ ${threshold.toInt()}）")
                     return true
                 }
-                is Outcome.LowScore, is Outcome.HighScore -> {
+                is Outcome.LowScore -> log("得分 ${outcome.score} < ${threshold.toInt()}，重读")
+                is Outcome.HighScore -> {
+                    if (!expectAdvance) {
+                        log("得分 ${outcome.score} ≥ ${threshold.toInt()}，通过")
+                        return true
+                    }
                     if (handleOutcome(svc, page, outcome)) return true
                 }
                 is Outcome.Unclear -> log("发音不清晰，重试")
@@ -261,25 +282,60 @@ object Runner {
                 is Outcome.Timeout -> log("12 秒内未出分，重试")
             }
         }
-        return false
+        log("3 次后仍未达到 ${threshold.toInt()} 分，翻页")
+        turnPage(svc, readPage(svc).index)
+        return true
+    }
+
+    /** 全部完成后的回读：向前逐页检查，低于阈值的单词重新朗读。 */
+    private fun reviewLowWords(ctx: Context, svc: AutoAccessibilityService) {
+        log("开始回读低于 ${threshold.toInt()} 分的单词…")
+        var guard = 0
+        while (running && guard < 80) {
+            guard++
+            if (!clickPrevArrow(svc)) {
+                log("没有上一页箭头，回读结束")
+                break
+            }
+            sleep(1400)
+            val p = readPageFresh(svc)
+            val s = p.score
+            if (s == null || s < threshold) {
+                log("回读第 ${p.index} 词 ${p.word}（${s ?: "未读"}）")
+                val word = p.word
+                if (word != null) {
+                    val pcm = Pronouncer.pcm(ctx, word)
+                    if (pcm != null) {
+                        readWord(ctx, svc, p, pcm, expectAdvance = false)
+                    }
+                }
+                sleep(600)
+            } else {
+                log("跳过第 ${p.index} 词（$s）")
+            }
+            if (p.index <= 1) {
+                log("已回读到第 1 词，回读结束")
+                break
+            }
+        }
     }
 
     /** 按结果处理：返回 true 表示该词已处理完（已翻页或已自动前进）。 */
     private fun handleOutcome(svc: AutoAccessibilityService, page: Page, outcome: Outcome): Boolean {
         when (outcome) {
             is Outcome.Advanced -> {
-                log("已自动翻页（≥80）")
+                log("已自动翻页（≥ ${threshold.toInt()}）")
                 return true
             }
             is Outcome.LowScore -> {
-                log("得分 ${outcome.score} <80，手动翻页")
+                log("得分 ${outcome.score} < ${threshold.toInt()}，重读")
                 turnPage(svc, page.index)
                 return true
             }
             is Outcome.HighScore -> {
                 // 按用户要求：≥80 一律等学习通自己翻，绝不手动滑，避免"翻了两次"
                 val waitMs = 30000L
-                log("得分 ${outcome.score} ≥80，等待学习通翻页（最多 ${waitMs / 1000} 秒）…")
+                log("得分 ${outcome.score} ≥ ${threshold.toInt()}，等待学习通翻页（最多 ${waitMs / 1000} 秒）…")
                 if (waitAdvance(svc, page.index, waitMs)) {
                     log("已自动翻页")
                     return true
@@ -316,7 +372,7 @@ object Runner {
             sleep(300)
             val p = readPage(svc)
             if (p.index != oldIndex) return Outcome.Advanced
-            if (p.score != null) return Outcome.HighScore(p.score).takeIf { it.score >= HIGH_SCORE }
+            if (p.score != null) return Outcome.HighScore(p.score).takeIf { it.score >= threshold }
                 ?: Outcome.LowScore(p.score)
             if (p.attempt != null) return Outcome.Timeout // 占位，交由后续 waitScore
             if (p.completed) return Outcome.Advanced
@@ -345,7 +401,7 @@ object Runner {
             }
             val s = p.score
             if (s != null) {
-                return if (s >= HIGH_SCORE) Outcome.HighScore(s) else Outcome.LowScore(s)
+                return if (s >= threshold) Outcome.HighScore(s) else Outcome.LowScore(s)
             }
             // 按下后 4 秒页面毫无变化 → 录音没登记，立即重试
             if (!changed && System.currentTimeMillis() - start > 4000) {
