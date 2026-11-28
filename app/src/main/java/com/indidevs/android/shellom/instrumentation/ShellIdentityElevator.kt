@@ -65,8 +65,10 @@ class ShellIdentityElevator {
         // Signal readiness back to the Provider in the app process
         ElevationOrchestrator.signalReady()
 
-        // Keep the instrumentation alive to maintain the adopted permissions
-        Log.d(TAG, "Elevation successful. Holding process identity...")
-        CountDownLatch(1).await()
+        // Keep the adopted identity until the app has deployed the virtual mic,
+        // then finish instrumentation so that AccessibilityService can bind.
+        Log.d(TAG, "Elevation successful. Waiting for release...")
+        ElevationRelease.await(30_000)
+        Log.d(TAG, "Release received. Instrumentation finishing.")
     }
 }

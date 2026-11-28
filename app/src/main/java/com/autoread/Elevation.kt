@@ -29,6 +29,11 @@ object Elevation {
     var isElevated: Boolean = false
         private set
 
+    /** 引擎部署完成后调用：结束 instrumentation，让无障碍服务可以重新绑定。 */
+    fun release() {
+        com.indidevs.android.shellom.instrumentation.ElevationRelease.release()
+    }
+
     fun shizukuAlive(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
 
     fun shizukuPermitted(): Boolean = runCatching {

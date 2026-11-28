@@ -83,12 +83,25 @@ object Runner {
                     return
                 }
             }
+            // 引擎已经部署完毕，结束 instrumentation 以恢复无障碍绑定
+            Elevation.release()
+            sleep(1200)
         }
 
         while (running) {
             val svc = AutoAccessibilityService.instance
             if (svc == null) {
-                if (Elevation.isElevated) ensureAccessibility(ctx)
+                ensureAccessibility(ctx)
+                // 等待系统重新绑定（最多约 8 秒）
+                var waited = 0
+                while (waited < 8000 && AutoAccessibilityService.instance == null && running) {
+                    sleep(400)
+                    waited += 400
+                }
+                if (AutoAccessibilityService.instance != null) {
+                    log("无障碍已重新绑定")
+                    continue
+                }
                 log("无障碍服务未连接")
                 sleep(1000)
                 continue
@@ -131,23 +144,45 @@ object Runner {
                 continue
             }
 
-            val holdMs = ((pcm.size * 1000L) / MicInjector.SAMPLE_RATE + 700L).coerceIn(2500L, 5000L)
+            val holdMs = ((pcm.size * 1000L) / MicInjector.SAMPLE_RATE + 1000L).coerceIn(3000L, 6000L)
             val width = svc.resources.displayMetrics.widthPixels
             val height = svc.resources.displayMetrics.heightPixels
             val x = page.button?.centerX() ?: (width / 2)
-            val y = page.button?.centerY() ?: (height * 79 / 100)
+            val y = page.button?.centerY() ?: (height * 94 / 100)
 
             log("播放发音 ${pcm.size} 采样，长按 ${holdMs}ms @($x,$y)")
-            MicInjector.playPcm(pcm)
-            sleep(50)
-            longPress(svc, x, y, holdMs)
-            sleep(holdMs + 400)
+            var attempt = 0
+            var advanced = false
+            while (attempt < 3 && running) {
+                attempt++
+                val cur = readPage(svc)
+                val bx = cur.button?.centerX() ?: x
+                val by = cur.button?.centerY() ?: y
+                log("第 ${attempt} 次尝试：长按 @($bx,$by)")
+                MicInjector.playPcm(pcm)
+                sleep(60)
+                longPress(svc, bx, by, holdMs)
+                sleep(holdMs + 300)
 
-            val advanced = waitAdvance(svc, page.word, 5000)
-            if (advanced) {
-                log("已自动翻页")
-            } else {
-                log("未自动翻页（可能 <80），手势翻页")
+                when (awaitResult(svc, page.word, page.index, 9000)) {
+                    PressResult.ADVANCED -> {
+                        advanced = true
+                        log("已自动翻页")
+                        break
+                    }
+                    PressResult.UNCLEAR -> {
+                        log("提示发音不清晰，重试")
+                        continue
+                    }
+                    PressResult.TIMEOUT -> {
+                        log("超时未翻页（可能 <80），当前=${readPage(svc).texts.take(8)}")
+                        turnPage(svc, page)
+                        break
+                    }
+                }
+            }
+            if (!advanced && attempt >= 3) {
+                log("3 次仍不清晰，手势翻页")
                 turnPage(svc, page)
             }
             submitted++
@@ -182,7 +217,9 @@ object Runner {
                 t.none { it in IPA }
         }.sortedByDescending { it.second.width() }
 
-        val button = entries.firstOrNull { it.first.contains("长按说话") || it.first == "按住说话" }?.second
+        val button = entries.firstOrNull {
+            it.first.contains("长按说话") || it.first == "按住说话" || it.first.contains("再读一遍")
+        }?.second
 
         return Page(
             word = if (progress.second > 0) wordCandidates.firstOrNull()?.first else null,
@@ -224,14 +261,25 @@ object Runner {
         svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun waitAdvance(svc: AutoAccessibilityService, oldWord: String, timeoutMs: Long): Boolean {
+    private enum class PressResult { ADVANCED, UNCLEAR, TIMEOUT }
+
+    private fun awaitResult(
+        svc: AutoAccessibilityService,
+        oldWord: String,
+        oldIndex: Int,
+        timeoutMs: Long
+    ): PressResult {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline && running) {
-            sleep(250)
+            sleep(300)
             val p = readPage(svc)
-            if (p.word != null && p.word != oldWord) return true
+            if (p.index != oldIndex) return PressResult.ADVANCED
+            if (p.word != null && p.word != oldWord) return PressResult.ADVANCED
+            if (p.texts.any { it.contains("发音不清晰") || it.contains("请再读一遍") }) {
+                return PressResult.UNCLEAR
+            }
         }
-        return false
+        return PressResult.TIMEOUT
     }
 
     private fun sleep(ms: Long) {
@@ -244,10 +292,12 @@ object Runner {
     @Volatile
     private var lastEnsureA11y = 0L
 
-    /** 提权后可用 WRITE_SECURE_SETTINGS 把无障碍服务重新写回系统列表。 */
+    /** 通过 Shizuku（shell 身份）重新 toggle 无障碍服务。
+     *  am instrument 提权会让系统解绑无障碍，且提权结束后本进程已无 WRITE_SECURE_SETTINGS，
+     *  所以这里改用 Shizuku 直接执行 settings 命令。 */
     private fun ensureAccessibility(ctx: Context) {
         val now = System.currentTimeMillis()
-        if (now - lastEnsureA11y < 3000) return
+        if (now - lastEnsureA11y < 4000) return
         lastEnsureA11y = now
 
         val expected = ctx.packageName + "/" + AutoAccessibilityService::class.java.name
@@ -255,18 +305,22 @@ object Runner {
         val current = Settings.Secure.getString(
             cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ) ?: ""
-        if (current.split(':').any { it == expected }) {
-            log("无障碍在系统列表中，等待绑定")
-            return
-        }
-        val next = if (current.isBlank()) expected else "$current:$expected"
-        val a = runCatching {
-            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, next)
-        }.isSuccess
-        val b = runCatching {
-            Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
-        }.isSuccess
-        log("已重新启用无障碍服务 putString=$a putInt=$b")
+        val others = current.split(':').filter { it.isNotBlank() && it != expected }
+        val off = others.joinToString(":")
+        val on = if (off.isBlank()) expected else "$off:$expected"
+
+        val exec = com.indidevs.android.shellom.integrations.shizuku.ShizukuExecutor(autoRequestPermission = false)
+        val ok = runCatching {
+            kotlinx.coroutines.runBlocking { exec.execute("settings put secure enabled_accessibility_services '$off'") }
+            sleep(300)
+            val r = kotlinx.coroutines.runBlocking {
+                val a = exec.execute("settings put secure enabled_accessibility_services '$on'")
+                val b = exec.execute("settings put secure accessibility_enabled 1")
+                a.isSuccess && b.isSuccess
+            }
+            r
+        }.getOrElse { false }
+        log("通过 Shizuku 重绑无障碍 ok=$ok")
     }
 
     private fun log(msg: String) {
