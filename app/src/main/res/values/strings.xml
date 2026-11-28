@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AutoRead</string>
+    <string name="accessibility_desc">用于自动操作学习通单词跟读页：读取当前单词、长按录音按钮。</string>
+</resources>
