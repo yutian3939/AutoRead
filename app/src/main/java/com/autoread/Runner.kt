@@ -259,7 +259,8 @@ object Runner {
         repeat(3) { i ->
             if (!running) return false
             val cur = readPage(svc)
-            if (cur.completed) return true
+            // 回读模式下页面始终带着「已完成」横幅，不能据此提前返回
+            if (cur.completed && expectAdvance) return true
             if (cur.score != null && cur.score >= threshold) return true
 
             val width = svc.resources.displayMetrics.widthPixels
@@ -291,6 +292,10 @@ object Runner {
                 is Outcome.NotRegistered -> log("录音未登记，立即重试")
                 is Outcome.Timeout -> log("12 秒内未出分，重试")
             }
+        }
+        if (!expectAdvance) {
+            log("回读 3 次仍未达到 ${threshold.toInt()} 分，跳过该词")
+            return true
         }
         log("3 次后仍未达到 ${threshold.toInt()} 分，翻页")
         turnPage(svc, readPage(svc).index)
@@ -373,7 +378,7 @@ object Runner {
                 log("没有上一页箭头，回读结束")
                 break
             }
-            sleep(1400)
+            sleep(1800)
             val p = readPageFresh(svc)
             val s = p.score
             if (s == null || s < threshold) {
