@@ -10,11 +10,17 @@ import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * 自动读单词：读屏取词 → 取发音 → 长按"长按说话" → 等自动翻页 → 必要时手势翻页兜底。
+ * 自动读单词。
+ *
+ * 规则（按用户定义）：
+ *  - 页面出现「你已完成全部练习」= 全部完成，停止，绝不点击「查看总结评价」（那是提交）
+ *  - 当前单词已有分数且 >= 80：直接翻页跳过
+ *  - 当前单词未读：长按朗读，出分后 <80 则翻页；>=80 等学习通自己翻页
+ *  - 录音没有登记（页面仍显示未读）时立即重试，不长时间空等
  */
 object Runner {
     private const val TAG = "AutoRead.Runner"
-    private const val TARGET_PKG = "com.chaoxing.mobile"
+    private const val HIGH_SCORE = 80.0
 
     @Volatile
     private var running = false
@@ -45,162 +51,287 @@ object Runner {
         log("已停止")
     }
 
+    // ---------------------------------------------------------------- data
+
     private data class Page(
         val word: String?,
         val index: Int,
         val total: Int,
         val button: Rect?,
-        val texts: List<String>
-    )
+        val texts: List<String>,
+        val score: Double?,
+        val attempt: Int?,
+        val completed: Boolean
+    ) {
+        val registered: Boolean get() = attempt != null || score != null
+    }
+
+    private sealed class Outcome {
+        data object Advanced : Outcome()
+        data object Unclear : Outcome()
+        data object NotRegistered : Outcome()
+        data class LowScore(val score: Double) : Outcome()
+        data class HighScore(val score: Double) : Outcome()
+        data object Timeout : Outcome()
+    }
+
+    // ---------------------------------------------------------------- main
 
     private fun loop(ctx: Context) {
         runCatching { ctx.startForegroundService(Intent(ctx, KeepAliveService::class.java)) }
         log("启动（${if (dryRun) "空跑" else "正式"}模式）。请把学习通跟读页切到前台。")
-        var lastWord: String? = null
-        var unchanged = 0
+
         var submitted = 0
 
         if (!dryRun) {
-            if (!Elevation.isElevated) {
-                log("未提权，尝试 Shizuku 提权…")
-                val ok = kotlinx.coroutines.runBlocking {
-                    Elevation.elevate(
-                        ctx,
-                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
-                    )
-                }
-                if (!ok) {
-                    log("提权失败（检查 Shizuku），停止")
-                    running = false
-                    return
-                }
-            }
-            if (!MicInjector.isDeployed) {
-                val r = MicInjector.start(ctx)
-                if (r.isFailure) {
-                    log("虚拟麦启动失败: ${r.exceptionOrNull()?.message}")
-                    running = false
-                    return
-                }
-            }
-            // 引擎已经部署完毕，结束 instrumentation 以恢复无障碍绑定
-            Elevation.release()
-            sleep(1200)
+            if (!ensureEngine(ctx)) return
         }
 
         while (running) {
             val svc = AutoAccessibilityService.instance
             if (svc == null) {
                 ensureAccessibility(ctx)
-                // 等待系统重新绑定（最多约 8 秒）
                 var waited = 0
-                while (waited < 8000 && AutoAccessibilityService.instance == null && running) {
+                while (waited < 6000 && AutoAccessibilityService.instance == null && running) {
                     sleep(400)
                     waited += 400
                 }
-                if (AutoAccessibilityService.instance != null) {
-                    log("无障碍已重新绑定")
-                    continue
+                if (AutoAccessibilityService.instance == null) {
+                    log("无障碍服务未连接")
+                    sleep(1000)
                 }
-                log("无障碍服务未连接")
-                sleep(1000)
                 continue
             }
 
             val page = readPage(svc)
             if (page.word == null) {
-                sleep(700)
+                sleep(600)
                 continue
             }
 
-            if (page.word == lastWord) {
-                unchanged++
-            } else {
-                unchanged = 0
+            if (page.completed) {
+                log("检测到「你已完成全部练习」→ 全部完成，停止（不自动提交）")
+                break
             }
-            val isNewWord = page.word != lastWord
-            lastWord = page.word
 
-            log("单词=${page.word} 进度=${page.index}/${page.total} 按钮=${page.button?.let { "${it.centerX()},${it.centerY()}" } ?: "未找到(用兜底坐标)"}")
+            // 已经有分数
+            if (page.score != null) {
+                if (page.score >= HIGH_SCORE) {
+                    log("第 ${page.index}/${page.total} 词 ${page.word} 已有 ${page.score} 分 ≥80，跳过")
+                    turnPage(svc)
+                } else {
+                    log("第 ${page.index}/${page.total} 词 ${page.word} 已有 ${page.score} 分 <80，翻页")
+                    turnPage(svc)
+                }
+                submitted++
+                if (limitReached(submitted)) break
+                continue
+            }
+
+            // 已提交但还没出分（上次运行遗留）
+            if (page.registered) {
+                log("第 ${page.index} 词 ${page.word} 已提交（第${page.attempt}遍），等分数…")
+                val outcome = waitScore(svc, page, 15_000)
+                if (handleOutcome(svc, page, outcome)) {
+                    submitted++
+                    if (limitReached(submitted)) break
+                }
+                continue
+            }
 
             if (dryRun) {
-                sleep(2500)
-                if (unchanged > 3) {
-                    log("空跑：页面未变化，结束")
-                    break
-                }
+                log("单词=${page.word} 进度=${page.index}/${page.total} 按钮=${page.button?.let { "${it.centerX()},${it.centerY()}" } ?: "兜底"} completed=${page.completed}")
+                sleep(2000)
                 continue
             }
 
-            if (unchanged > 6) {
-                log("连续多次未识别到新词，停止")
+            // 未读 → 朗读
+            if (readWord(ctx, svc, page)) {
+                submitted++
+                if (limitReached(submitted)) break
+            } else {
+                log("连续 3 次没读上，停止（不翻页，避免漏读）")
                 break
             }
-
-            if (isNewWord) {
-                // 翻页后学习通会自动播放"示范读音"，等它播完再按，否则会抢触摸/被判定为未读
-                log("新词，等待示范读音结束…")
-                sleep(2500)
-            }
-
-            val pcm = Pronouncer.pcm(ctx, page.word)
-            if (pcm == null || pcm.isEmpty()) {
-                log("发音获取失败：${page.word}")
-                turnPage(svc, page)
-                sleep(1200)
-                continue
-            }
-
-            val holdMs = ((pcm.size * 1000L) / MicInjector.SAMPLE_RATE + 1000L).coerceIn(3000L, 6000L)
-            val width = svc.resources.displayMetrics.widthPixels
-            val height = svc.resources.displayMetrics.heightPixels
-            val x = page.button?.centerX() ?: (width / 2)
-            val y = page.button?.centerY() ?: (height * 94 / 100)
-
-            log("播放发音 ${pcm.size} 采样，长按 ${holdMs}ms @($x,$y)")
-            var attempt = 0
-            var settled = false
-            while (attempt < 3 && running && !settled) {
-                attempt++
-                val cur = readPage(svc)
-                val bx = cur.button?.centerX() ?: x
-                val by = cur.button?.centerY() ?: y
-                log("第 ${attempt} 次尝试：长按 @($bx,$by)")
-                MicInjector.playPcm(pcm)
-                sleep(60)
-                longPress(svc, bx, by, holdMs)
-                sleep(holdMs + 300)
-
-                when (val outcome = awaitOutcome(svc, page.word, page.index, 60000)) {
-                    is Outcome.Advanced -> {
-                        log("已自动翻页（≥80）")
-                        settled = true
-                    }
-                    is Outcome.Unclear -> log("发音不清晰，重试")
-                    is Outcome.LowScore -> {
-                        log("得分 ${outcome.score} < 80，手动翻页")
-                        turnPage(svc, page)
-                        settled = true
-                    }
-                    is Outcome.Timeout -> log("60s 内未出现分数，重试")
-                }
-            }
-            if (!settled) {
-                log("3 次仍未拿到分数，停止（不翻页，避免漏读）")
-                running = false
-                break
-            }
-            submitted++
-            if (maxWords > 0 && submitted >= maxWords) {
-                log("已处理 $submitted 个词，结束")
-                break
-            }
-            sleep(900)
         }
 
         running = false
         log("运行结束")
     }
+
+    private fun limitReached(submitted: Int): Boolean {
+        if (maxWords > 0 && submitted >= maxWords) {
+            log("已处理 $submitted 个词，结束")
+            return true
+        }
+        return false
+    }
+
+    private fun ensureEngine(ctx: Context): Boolean {
+        if (!Elevation.isElevated) {
+            log("未提权，尝试 Shizuku 提权…")
+            val ok = kotlinx.coroutines.runBlocking {
+                Elevation.elevate(
+                    ctx,
+                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+                )
+            }
+            if (!ok) {
+                log("提权失败（检查 Shizuku），停止")
+                return false
+            }
+        }
+        if (!MicInjector.isDeployed) {
+            val r = MicInjector.start(ctx)
+            if (r.isFailure) {
+                log("虚拟麦启动失败: ${r.exceptionOrNull()?.message}")
+                return false
+            }
+            // 引擎部署完毕，结束 instrumentation 以恢复无障碍
+            Elevation.release()
+            sleep(1200)
+        }
+        return true
+    }
+
+    // ---------------------------------------------------------------- read
+
+    private fun readWord(ctx: Context, svc: AutoAccessibilityService, page: Page): Boolean {
+        val word = page.word ?: return false
+        val pcm = Pronouncer.pcm(ctx, word) ?: run {
+            log("发音获取失败：$word")
+            return false
+        }
+
+        val holdMs = ((pcm.size * 1000L) / MicInjector.SAMPLE_RATE + 1000L).coerceIn(3000L, 6000L)
+
+        repeat(3) { i ->
+            if (!running) return false
+            val cur = readPage(svc)
+            if (cur.score != null || cur.completed) return true
+
+            val width = svc.resources.displayMetrics.widthPixels
+            val height = svc.resources.displayMetrics.heightPixels
+            val bx = cur.button?.centerX() ?: (width / 2)
+            val by = cur.button?.centerY() ?: (height * 94 / 100)
+
+            log("第 ${i + 1} 次尝试 ${cur.word}：长按 ${holdMs}ms @($bx,$by)")
+            MicInjector.playPcm(pcm)
+            sleep(60)
+            longPress(svc, bx, by, holdMs)
+            sleep(holdMs + 200)
+
+            val outcome = awaitRegistration(svc, word, page.index, 4000)
+            if (outcome is Outcome.Advanced) {
+                log("已自动翻页（≥80）")
+                return true
+            }
+            if (outcome is Outcome.NotRegistered) {
+                log("录音未登记，立即重试")
+                return@repeat
+            }
+
+            val score = waitScore(svc, page, 20_000)
+            if (handleOutcome(svc, page, score)) return true
+            if (score is Outcome.NotRegistered) return@repeat
+        }
+        return false
+    }
+
+    /** 按结果处理：返回 true 表示该词已处理完（已翻页或已自动前进）。 */
+    private fun handleOutcome(svc: AutoAccessibilityService, page: Page, outcome: Outcome): Boolean {
+        when (outcome) {
+            is Outcome.Advanced -> {
+                log("已自动翻页（≥80）")
+                return true
+            }
+            is Outcome.LowScore -> {
+                log("得分 ${outcome.score} <80，手动翻页")
+                turnPage(svc)
+                return true
+            }
+            is Outcome.HighScore -> {
+                log("得分 ${outcome.score} ≥80，等待学习通翻页…")
+                if (waitAdvance(svc, page.index, 8000)) {
+                    log("已自动翻页")
+                } else {
+                    val now = readPage(svc)
+                    if (now.completed) {
+                        log("检测到「你已完成全部练习」，停止（不自动提交）")
+                        return true
+                    }
+                    log("学习通未自动翻页，手动翻页")
+                    turnPage(svc)
+                }
+                return true
+            }
+            is Outcome.Unclear -> {
+                log("提示发音不清晰，重试")
+                return false
+            }
+            is Outcome.NotRegistered -> {
+                log("录音未登记，重试")
+                return false
+            }
+            is Outcome.Timeout -> {
+                log("等待分数超时，重试")
+                return false
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- waits
+
+    private fun awaitRegistration(
+        svc: AutoAccessibilityService,
+        oldWord: String,
+        oldIndex: Int,
+        timeoutMs: Long
+    ): Outcome {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline && running) {
+            sleep(300)
+            val p = readPage(svc)
+            if (p.index != oldIndex) return Outcome.Advanced
+            if (p.score != null) return Outcome.HighScore(p.score).takeIf { it.score >= HIGH_SCORE }
+                ?: Outcome.LowScore(p.score)
+            if (p.attempt != null) return Outcome.Timeout // 占位，交由后续 waitScore
+            if (p.completed) return Outcome.Advanced
+        }
+        return Outcome.NotRegistered
+    }
+
+    private fun waitScore(svc: AutoAccessibilityService, page: Page, timeoutMs: Long): Outcome {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var sawAttempt = false
+        while (System.currentTimeMillis() < deadline && running) {
+            sleep(400)
+            val p = readPage(svc)
+            if (p.index != page.index) return Outcome.Advanced
+            if (p.completed) return Outcome.Advanced
+            if (p.attempt != null) sawAttempt = true
+            if (p.texts.any { it.contains("发音不清晰") || it.contains("请再读一遍") }) {
+                return Outcome.Unclear
+            }
+            val s = p.score
+            if (s != null) {
+                return if (s >= HIGH_SCORE) Outcome.HighScore(s) else Outcome.LowScore(s)
+            }
+        }
+        return if (sawAttempt) Outcome.Timeout else Outcome.NotRegistered
+    }
+
+    private fun waitAdvance(svc: AutoAccessibilityService, oldIndex: Int, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline && running) {
+            sleep(400)
+            val p = readPage(svc)
+            if (p.index != oldIndex) return true
+        }
+        return false
+    }
+
+    // ---------------------------------------------------------------- page
 
     private fun readPage(svc: AutoAccessibilityService): Page {
         val root = svc.rootInActiveWindow
@@ -226,19 +357,28 @@ object Runner {
             it.first.contains("长按说话") || it.first == "按住说话" || it.first.contains("再读一遍")
         }?.second
 
+        val attempt = texts.firstNotNullOfOrNull {
+            Regex("第\\s*(\\d+)\\s*遍").find(it)?.groupValues?.get(1)?.toIntOrNull()
+        }
+        val completed = texts.any { it.contains("你已完成全部练习") }
+
         return Page(
             word = if (progress.second > 0) wordCandidates.firstOrNull()?.first else null,
             index = progress.first,
             total = progress.second,
             button = button,
-            texts = texts
+            texts = texts,
+            score = extractScore(texts),
+            attempt = attempt,
+            completed = completed
         )
     }
 
     private fun collect(node: AccessibilityNodeInfo?, out: MutableList<Pair<String, Rect>>) {
         if (node == null) return
         val t = node.text?.toString()?.trim()
-        if (!t.isNullOrEmpty()) {
+        // WebView 里会预置不可见的"完成"横幅，必须过滤不可见节点
+        if (!t.isNullOrEmpty() && node.isVisibleToUser) {
             val r = Rect()
             node.getBoundsInScreen(r)
             if (r.width() > 0 && r.height() > 0 && r.bottom > 0) out.add(t to r)
@@ -248,14 +388,22 @@ object Runner {
         }
     }
 
+    private fun extractScore(texts: List<String>): Double? {
+        for (t in texts) {
+            Regex("(\\d{1,3}(?:\\.\\d+)?)\\s*分").find(t)?.let { return it.groupValues[1].toDoubleOrNull() }
+        }
+        return null
+    }
+
+    // ---------------------------------------------------------------- gesture
+
     private fun longPress(svc: AutoAccessibilityService, x: Int, y: Int, durationMs: Long) {
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        svc.dispatchGesture(gesture, null, null)
+        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun turnPage(svc: AutoAccessibilityService, page: Page) {
+    private fun turnPage(svc: AutoAccessibilityService) {
         val mx = svc.resources.displayMetrics.widthPixels
         val my = svc.resources.displayMetrics.heightPixels
         val before = readPage(svc).index
@@ -267,7 +415,6 @@ object Runner {
             sleep(1000)
             after = readPage(svc).index
         }
-        // 如果学习通自己已经翻页，再叠加我们的滑动会多翻，回退修正
         var overshoot = after - before - 1
         while (overshoot > 0) {
             swipe(svc, mx * 0.15f, my * 0.45f, mx * 0.85f, my * 0.45f)
@@ -291,48 +438,7 @@ object Runner {
         svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private sealed class Outcome {
-        data object Advanced : Outcome()
-        data object Unclear : Outcome()
-        data class LowScore(val score: Double) : Outcome()
-        data object Timeout : Outcome()
-    }
-
-    private fun awaitOutcome(
-        svc: AutoAccessibilityService,
-        oldWord: String,
-        oldIndex: Int,
-        timeoutMs: Long
-    ): Outcome {
-        var lastLogged = ""
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline && running) {
-            sleep(500)
-            val p = readPage(svc)
-            if (p.index != oldIndex) return Outcome.Advanced
-            if (p.word != null && p.word != oldWord) return Outcome.Advanced
-
-            val sig = p.texts.joinToString("|")
-            if (sig != lastLogged) {
-                lastLogged = sig
-                log("页面: ${p.texts.take(14)}")
-            }
-
-            if (p.texts.any { it.contains("发音不清晰") || it.contains("请再读一遍") }) {
-                return Outcome.Unclear
-            }
-            val score = extractScore(p.texts)
-            if (score != null && score < 80) return Outcome.LowScore(score)
-        }
-        return Outcome.Timeout
-    }
-
-    private fun extractScore(texts: List<String>): Double? {
-        for (t in texts) {
-            Regex("(\\d{1,3}(?:\\.\\d+)?)\\s*分").find(t)?.let { return it.groupValues[1].toDoubleOrNull() }
-        }
-        return null
-    }
+    // ---------------------------------------------------------------- misc
 
     private fun sleep(ms: Long) {
         try {
@@ -344,9 +450,6 @@ object Runner {
     @Volatile
     private var lastEnsureA11y = 0L
 
-    /** 通过 Shizuku（shell 身份）重新 toggle 无障碍服务。
-     *  am instrument 提权会让系统解绑无障碍，且提权结束后本进程已无 WRITE_SECURE_SETTINGS，
-     *  所以这里改用 Shizuku 直接执行 settings 命令。 */
     private fun ensureAccessibility(ctx: Context) {
         val now = System.currentTimeMillis()
         if (now - lastEnsureA11y < 4000) return
@@ -363,14 +466,15 @@ object Runner {
 
         val exec = com.indidevs.android.shellom.integrations.shizuku.ShizukuExecutor(autoRequestPermission = false)
         val ok = runCatching {
-            kotlinx.coroutines.runBlocking { exec.execute("settings put secure enabled_accessibility_services '$off'") }
+            kotlinx.coroutines.runBlocking {
+                exec.execute("settings put secure enabled_accessibility_services '$off'")
+            }
             sleep(300)
-            val r = kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.runBlocking {
                 val a = exec.execute("settings put secure enabled_accessibility_services '$on'")
                 val b = exec.execute("settings put secure accessibility_enabled 1")
                 a.isSuccess && b.isSuccess
             }
-            r
         }.getOrElse { false }
         log("通过 Shizuku 重绑无障碍 ok=$ok")
     }
