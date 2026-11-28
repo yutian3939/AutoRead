@@ -55,9 +55,9 @@ object Elevation {
             )
             provider.awaitContext()
             isElevated = true
-            val routing = context.checkSelfPermission("android.permission.MODIFY_AUDIO_ROUTING")
-            val capture = context.checkSelfPermission("android.permission.CAPTURE_AUDIO_OUTPUT")
-            Log.i(TAG, "shell identity adopted: MODIFY_AUDIO_ROUTING=$routing, CAPTURE_AUDIO_OUTPUT=$capture")
+            // 注意：checkSelfPermission 查的是安装包权限，不反映 adoptShellPermissionIdentity 的临时身份，
+            // 这里只做记录，不作为判断依据。
+            Log.i(TAG, "shell identity adopted (adopted identity is not visible to checkSelfPermission)")
             true
         }.getOrElse {
             Log.e(TAG, "elevation failed", it)
