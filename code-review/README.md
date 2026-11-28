@@ -3,19 +3,20 @@
 来源：https://github.com/alibaba/open-code-review  
 许可证：Apache-2.0（见 `LICENSE`）
 
-本目录不依赖本机绝对路径，可直接打包上传到云端给同事使用。
+本仓库的分发内容不依赖本机绝对路径，可直接上传到云端供同事使用。Skill 按通用约定放在仓库根目录的 `.agents/skills/`。
 
 ```text
+.agents/skills/
+├─ open-code-review/           # native mode
+│  ├─ SKILL.md
+│  └─ scripts/review_pr.py
+└─ open-code-review-delegate/  # delegation mode
+   └─ SKILL.md
+
 code-review/
 ├─ README.md
 ├─ LICENSE
-├─ install.ps1
-└─ skills/
-   ├─ open-code-review/           # native mode
-   │  ├─ SKILL.md
-   │  └─ scripts/review_pr.py
-   └─ open-code-review-delegate/  # delegation mode
-      └─ SKILL.md
+└─ install.ps1
 ```
 
 ## 前提条件
@@ -40,7 +41,7 @@ npm install -g @alibaba-group/open-code-review
 .\code-review\install.ps1
 ```
 
-脚本只把 `code-review/skills/` 下的两个 skill 复制到 `~/.codebuddy/skills/`，不修改全局环境变量。其它 Agent 请按各自文档把 `code-review/skills/*` 复制到对应的 skills 目录。
+脚本只把 `.agents/skills/` 下的两个 skill 复制到 `~/.codebuddy/skills/`，不修改全局环境变量。其它 Agent 请按各自文档识别仓库根目录的 `.agents/skills/`。
 
 3. 选择模式：
 

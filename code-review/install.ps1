@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
-$src = Join-Path $PSScriptRoot 'skills'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$src = Join-Path $repoRoot '.agents\skills'
 $dst = Join-Path $env:USERPROFILE '.codebuddy\skills'
 
 New-Item -ItemType Directory -Force -Path $dst | Out-Null
