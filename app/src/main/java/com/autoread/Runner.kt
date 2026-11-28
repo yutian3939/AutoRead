@@ -466,12 +466,8 @@ object Runner {
     private fun turnPage(svc: AutoAccessibilityService, expectedIndex: Int = -1) {
         val mx = svc.resources.displayMetrics.widthPixels
         val my = svc.resources.displayMetrics.heightPixels
-        // 连续读两次，并在中间轻点屏幕空白处促使 WebView 刷新无障碍树
-        val first = readPage(svc)
-        nudgeRefresh(svc)
-        sleep(900)
-        val second = readPage(svc)
-        val beforePage = if (second.index != 0) second else first
+
+        val beforePage = readPageFresh(svc)
         if (expectedIndex > 0 && beforePage.index != expectedIndex) {
             log("学习通已自动翻页（$expectedIndex→${beforePage.index}），不手动翻")
             return
@@ -481,31 +477,48 @@ object Runner {
             return
         }
         val before = beforePage.index
-        swipe(svc, mx * 0.83f, my * 0.45f, mx * 0.28f, my * 0.45f)
-        // 等足动画时间，并连续两次确认没动，才允许第二次滑动
-        sleep(2500)
-        var after = readPage(svc).index
+
+        swipeLeft(svc, mx, my)
+        sleep(1500)
+        var after = readPageFresh(svc).index
         if (after == before) {
-            sleep(800)
-            after = readPage(svc).index
+            sleep(1000)
+            after = readPageFresh(svc).index
         }
         if (after == before) {
-            swipe(svc, mx * 0.83f, my * 0.45f, mx * 0.28f, my * 0.45f)
-            sleep(2500)
-            after = readPage(svc).index
+            log("第一次滑动未生效，补滑一次")
+            swipeLeft(svc, mx, my)
+            sleep(2000)
+            after = readPageFresh(svc).index
         }
-        // 给学习通自己的自动翻页留出时间，避免"我们翻了、它也翻了"造成来回跳
-        if (after - before > 1) {
+
+        // 超翻修正：最多回退两次
+        var guard = 0
+        while (after - before > 1 && guard < 2) {
+            swipeRight(svc, mx, my)
             sleep(1800)
-            after = readPage(svc).index
+            after = readPageFresh(svc).index
+            guard++
         }
         log("手动翻页：$before → $after")
-        var overshoot = after - before - 1
-        while (overshoot > 0) {
-            swipe(svc, mx * 0.28f, my * 0.45f, mx * 0.83f, my * 0.45f)
-            sleep(1200)
-            overshoot--
-        }
+    }
+
+    /** 读页面前先轻点空白处刷新 WebView 无障碍树，再连读两次取后一次。 */
+    private fun readPageFresh(svc: AutoAccessibilityService): Page {
+        nudgeRefresh(svc)
+        sleep(450)
+        val p1 = readPage(svc)
+        sleep(250)
+        val p2 = readPage(svc)
+        return if (p2.index != 0) p2 else p1
+    }
+
+    private fun swipeLeft(svc: AutoAccessibilityService, mx: Int, my: Int) {
+        swipe(svc, mx * 0.83f, my * 0.45f, mx * 0.28f, my * 0.45f)
+    }
+
+    private fun swipeRight(svc: AutoAccessibilityService, mx: Int, my: Int) {
+        swipe(svc, mx * 0.28f, my * 0.45f, mx * 0.83f, my * 0.45f)
     }
 
     /** 在页面左侧空白处轻点一下：不触发业务，只促使 WebView 刷新无障碍树。 */
