@@ -1,6 +1,9 @@
 package com.autoread
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -228,6 +231,7 @@ class MainActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = android.graphics.Typeface.MONOSPACE
             movementMethod = ScrollingMovementMethod()
+            setTextIsSelectable(true)
             text = "等待日志…"
         }
         val scroll = ScrollView(this).apply {
@@ -252,6 +256,11 @@ class MainActivity : AppCompatActivity() {
             .setTitle(task.title)
             .setView(scroll)
             .setPositiveButton("关闭", null)
+            .setNeutralButton("复制全部") { _, _ ->
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("AutoRead log", buffer.toString()))
+                toast("日志已复制到剪贴板")
+            }
             .setOnDismissListener { task.removeLogListener(listener) }
             .show()
     }

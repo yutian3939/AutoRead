@@ -11,21 +11,22 @@ import android.graphics.Typeface
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 
 /**
- * 悬浮窗：开始/停止 + 最近几条日志。
- * 需要 SYSTEM_ALERT_WINDOW 权限（设置里开启，或 adb appops）。
+ * 悬浮窗：开始/停止 + 可滚动的日志。
+ * 顶部整条为拖动区；需要 SYSTEM_ALERT_WINDOW 权限。
  */
 class OverlayService : Service() {
 
@@ -33,6 +34,7 @@ class OverlayService : Service() {
     private var root: LinearLayout? = null
     private lateinit var statusView: TextView
     private lateinit var logView: TextView
+    private var logScroll: ScrollView? = null
     private val main = Handler(Looper.getMainLooper())
     private val lines = ArrayDeque<String>()
 
@@ -80,18 +82,32 @@ class OverlayService : Service() {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_overlay)
-            setPadding(dp(14f), dp(8f), dp(14f), dp(14f))
+            setPadding(dp(14f), dp(6f), dp(14f), dp(14f))
         }
 
-        val handle = View(this).apply {
-            background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_handle)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = dp(12f)
+            y = dp(150f)
+        }
+
+        val dragHandle = DragHandleView(this).apply {
+            onDrag = { dx, dy ->
+                params.x += dx.toInt()
+                params.y += dy.toInt()
+                runCatching { windowManager.updateViewLayout(panel, params) }
+            }
         }
         panel.addView(
-            handle,
-            LinearLayout.LayoutParams(dp(36f), dp(4f)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(8f)
-            }
+            dragHandle,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(30f))
         )
 
         val titleRow = LinearLayout(this).apply {
@@ -175,52 +191,23 @@ class OverlayService : Service() {
             setTextColor(Color.parseColor("#CDE7D3"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             typeface = Typeface.MONOSPACE
-            maxLines = 6
-            background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_log)
             setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
             setLineSpacing(dp(2f).toFloat(), 1f)
+            setTextIsSelectable(true)
+        }
+
+        logScroll = ScrollView(this).apply {
+            background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_log)
+            isFillViewport = true
+            addView(logView)
         }
 
         panel.addView(titleRow)
         panel.addView(buttonRow)
         panel.addView(
-            logView,
-            LinearLayout.LayoutParams(dp(300f), LinearLayout.LayoutParams.WRAP_CONTENT)
+            logScroll,
+            LinearLayout.LayoutParams(dp(300f), dp(132f))
         )
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(12f)
-            y = dp(150f)
-        }
-
-        var downX = 0f
-        var downY = 0f
-        val dragListener = View.OnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX - params.x
-                    downY = event.rawY - params.y
-                    false
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = (event.rawX - downX).toInt()
-                    params.y = (event.rawY - downY).toInt()
-                    runCatching { windowManager.updateViewLayout(panel, params) }
-                    true
-                }
-                else -> false
-            }
-        }
-        handle.setOnTouchListener(dragListener)
-        titleRow.setOnTouchListener(dragListener)
 
         try {
             windowManager.addView(panel, params)
@@ -240,8 +227,9 @@ class OverlayService : Service() {
 
     private fun appendLog(line: String) {
         lines.addLast(line)
-        while (lines.size > 6) lines.removeFirst()
+        while (lines.size > 100) lines.removeFirst()
         logView.text = lines.joinToString("\n")
         setStatus(Runner.isRunning())
+        logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 }
