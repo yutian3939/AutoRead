@@ -137,7 +137,7 @@ class MainActivity : Activity() {
             else -> "Shizuku 未授权"
         }
         val a11y = if (AutoAccessibilityService.instance != null) "无障碍已连接" else "无障碍未连接"
-        status.text = "状态：$shizuku ｜ $a11y ｜ 提权=${Elevation.isElevated} ｜ 虚拟麦=${MicInjector.isDeployed}"
+        status.text = "状态：$shizuku ｜ $a11y ｜ 提权=${Elevation.isElevated} ｜ 虚拟麦=${MicInjector.isDeployed} ｜ ${AppInfo.buildTag(this)}"
     }
 
     private fun requestShizuku() {

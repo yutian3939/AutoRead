@@ -81,7 +81,7 @@ class OverlayService : Service() {
         }
 
         val title = TextView(this).apply {
-            text = "AutoRead"
+            text = "AutoRead · ${AppInfo.installStamp(this@OverlayService)}"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         }
