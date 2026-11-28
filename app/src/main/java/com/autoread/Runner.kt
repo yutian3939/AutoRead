@@ -118,6 +118,7 @@ object Runner {
             } else {
                 unchanged = 0
             }
+            val isNewWord = page.word != lastWord
             lastWord = page.word
 
             log("单词=${page.word} 进度=${page.index}/${page.total} 按钮=${page.button?.let { "${it.centerX()},${it.centerY()}" } ?: "未找到(用兜底坐标)"}")
@@ -134,6 +135,12 @@ object Runner {
             if (unchanged > 6) {
                 log("连续多次未识别到新词，停止")
                 break
+            }
+
+            if (isNewWord) {
+                // 翻页后学习通会自动播放"示范读音"，等它播完再按，否则会抢触摸/被判定为未读
+                log("新词，等待示范读音结束…")
+                sleep(2500)
             }
 
             val pcm = Pronouncer.pcm(ctx, page.word)
@@ -164,7 +171,7 @@ object Runner {
                 longPress(svc, bx, by, holdMs)
                 sleep(holdMs + 300)
 
-                when (awaitResult(svc, page.word, page.index, 9000)) {
+                when (awaitResult(svc, page.word, page.index, 25000)) {
                     PressResult.ADVANCED -> {
                         advanced = true
                         log("已自动翻页")
@@ -253,9 +260,34 @@ object Runner {
     private fun turnPage(svc: AutoAccessibilityService, page: Page) {
         val mx = svc.resources.displayMetrics.widthPixels
         val my = svc.resources.displayMetrics.heightPixels
+        val before = readPage(svc).index
+        swipe(svc, mx * 0.85f, my * 0.45f, mx * 0.15f, my * 0.45f)
+        sleep(1200)
+        var after = readPage(svc).index
+        if (after == before) {
+            swipe(svc, mx * 0.85f, my * 0.45f, mx * 0.15f, my * 0.45f)
+            sleep(1000)
+            after = readPage(svc).index
+        }
+        // 如果学习通自己已经翻页，再叠加我们的滑动会多翻，回退修正
+        var overshoot = after - before - 1
+        while (overshoot > 0) {
+            swipe(svc, mx * 0.15f, my * 0.45f, mx * 0.85f, my * 0.45f)
+            sleep(900)
+            overshoot--
+        }
+    }
+
+    private fun swipe(
+        svc: AutoAccessibilityService,
+        fromX: Float,
+        fromY: Float,
+        toX: Float,
+        toY: Float
+    ) {
         val path = Path().apply {
-            moveTo(mx * 0.85f, my * 0.45f)
-            lineTo(mx * 0.15f, my * 0.45f)
+            moveTo(fromX, fromY)
+            lineTo(toX, toY)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, 260)
         svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
