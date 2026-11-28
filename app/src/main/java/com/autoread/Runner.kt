@@ -265,15 +265,15 @@ object Runner {
                 return true
             }
             is Outcome.HighScore -> {
-                val willAdvance = page.texts.any { it.contains("即将进入下一题") }
-                val waitMs = if (willAdvance) 20000L else 15000L
-                log("得分 ${outcome.score} ≥80，等待学习通翻页（${waitMs}ms）…")
+                // 按用户要求：≥80 一律等学习通自己翻，绝不手动滑，避免"翻了两次"
+                val waitMs = 30000L
+                log("得分 ${outcome.score} ≥80，等待学习通翻页（最多 ${waitMs / 1000} 秒）…")
                 if (waitAdvance(svc, page.index, waitMs)) {
                     log("已自动翻页")
                     return true
                 }
-                // 是否手动翻页、是否已经自己翻页，统一交给 turnPage 判断并只打印一条结论
-                turnPage(svc, page.index)
+                log("30 秒仍未自动翻页：停止（不手动翻，避免重复翻页）")
+                running = false
                 return true
             }
             is Outcome.Unclear -> {
@@ -482,16 +482,16 @@ object Runner {
         }
         val before = beforePage.index
         swipe(svc, mx * 0.83f, my * 0.45f, mx * 0.28f, my * 0.45f)
-        sleep(1200)
+        // 等足动画时间，并连续两次确认没动，才允许第二次滑动
+        sleep(2500)
         var after = readPage(svc).index
-        // 页面动画有延迟：先多等一会儿再判断，避免连续两次滑动导致"翻了又翻回来"
         if (after == before) {
-            sleep(900)
+            sleep(800)
             after = readPage(svc).index
         }
         if (after == before) {
             swipe(svc, mx * 0.83f, my * 0.45f, mx * 0.28f, my * 0.45f)
-            sleep(1200)
+            sleep(2500)
             after = readPage(svc).index
         }
         // 给学习通自己的自动翻页留出时间，避免"我们翻了、它也翻了"造成来回跳
