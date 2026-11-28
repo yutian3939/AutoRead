@@ -3,7 +3,7 @@ package com.autoread
 import android.content.Context
 
 // ==== REFACTOR 计划标记（分支 dlx_dev_dev，完整说明见根目录 REFACTOR_PLAN.md）====
-// FIXME(FIX-4) 31-32 行注释错位：前一条 KDoc「学习通『单词跟读』流程，底层复用现有的 Runner」
+// FIXME(FIX-4) 37-38 行注释错位：前一条 KDoc「学习通『单词跟读』流程，底层复用现有的 Runner」
 //   挂在 ChaoxingDialogueTask 上，中间还夹了个空 KDoc → 移到 ChaoxingWordTask 上方并删空注释
 // 说明：本文件的 AutomationTask 接口 + TaskRegistry 是项目中唯一做对了的复用点
 // ==== 标记结束 ====

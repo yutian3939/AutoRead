@@ -29,9 +29,9 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 
 // ==== REFACTOR 计划标记（分支 dlx_dev_dev，完整说明见根目录 REFACTOR_PLAN.md）====
-// TODO(REF-10) "autoread_overlay" 在 71 行（prefs 名）与 92 行（通知渠道 id）、467 行三处裸写
+// TODO(REF-10) "autoread_overlay" 在 79 行（prefs 名）与 100 行（通知渠道 id）、475 行三处裸写
 //   注意：渠道 id 改名会导致通知渠道重建，拆常量时只抽 prefs 名
-// FIXME(FIX-8) 493 行每条日志都 setStatus(anyTaskRunning())，与 MainActivity 的 1.2s 轮询是两套独立状态源
+// FIXME(FIX-8) 501 行每条日志都 setStatus(anyTaskRunning())，与 MainActivity 的 1.2s 轮询是两套独立状态源
 // FIXME(FIX-9) onDestroy 未 main.removeCallbacksAndMessages(null)，已入队的 appendLog 可能对已移除的 View 操作
 // 说明：本类 496 行 UI 构建代码（40+ 处 dp() 魔法值）明确不在重构范围，纯视觉风险
 // ==== 标记结束 ====

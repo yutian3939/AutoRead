@@ -14,21 +14,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 // ==== REFACTOR 计划标记（分支 dlx_dev_dev，完整说明见根目录 REFACTOR_PLAN.md）====
-// TODO(REF-1) 无障碍树递归遍历 4 份重复：collect:310 / findNodeIn:212 / findButtonNodeIn:380 / findButtonIn:404
+// TODO(REF-1) 无障碍树递归遍历 4 份重复：collect:328 / findNodeIn:230 / findButtonNodeIn:398 / findButtonIn:422
 //   → 抽 A11y.kt，与 Runner 的 4 份合并
-// TODO(REF-2) longPress:654 与 Runner.longPress:641 逐字相同 → Gesture.kt
-// TODO(REF-3) log:667 与 Runner.log:812 逐字相同 → LogBus.i(tag, msg)
-// TODO(REF-4) sleep:660 与 Runner.sleep:773 逐字相同 → 公共 util
-// TODO(REF-5) ensureEngine:238 / rebindAccessibility:269 与 Runner 同名实现逐行近似 → 抽 Engine.kt
-// TODO(REF-6) requestChat:444 / requestTts:488 / baiduTts:559 / googleTts:596 的 HttpURLConnection 样板 → 抽 Http.kt
+// TODO(REF-2) longPress:672 与 Runner.longPress:661 逐字相同 → Gesture.kt
+// TODO(REF-3) log:685 与 Runner.log:832 逐字相同 → LogBus.i(tag, msg)
+// TODO(REF-4) sleep:678 与 Runner.sleep:793 逐字相同 → 公共 util
+// TODO(REF-5) ensureEngine:256 / rebindAccessibility:287 与 Runner 同名实现逐行近似 → 抽 Engine.kt
+// TODO(REF-6) requestChat:462 / requestTts:506 / baiduTts:577 / googleTts:614 的 HttpURLConnection 样板 → 抽 Http.kt
 //   原因：超时值四处不一致（4s/10s/15s），集中后才能显式传参而不是隐式继承
-// TODO(REF-7) baiduTts:559 与 googleTts:596 除 URL 外一字不差（各约 40 行）；
-//   与 requestTts:518 共用「下载 mp3 → 临时文件 → decodeFileToPcm48k → 删文件」三处同构
+// TODO(REF-7) baiduTts:577 与 googleTts:614 除 URL 外一字不差（各约 40 行）；
+//   与 requestTts:536 共用「下载 mp3 → 临时文件 → decodeFileToPcm48k → 删文件」三处同构
 //   → Pronouncer.decodeUrl() + ShortArray.concat()
-// TODO(REF-8) clickNodeOrParent:185 上溯深度 4，Runner.clickText:336 是 3 → 统一到 A11y.click
-// TODO(REF-10) CJK:672 与 Runner.CJK:817 完整重复；isChaoxing:329 硬编码 "com.chaoxing.mobile"；「长按说话」重复
+// TODO(REF-8) clickNodeOrParent:203 上溯深度 4，Runner.clickText:356 是 3 → 统一到 A11y.click
+// TODO(REF-10) CJK:690 与 Runner.CJK:837 完整重复；isChaoxing:345 硬编码 "com.chaoxing.mobile"；「长按说话」重复
 //   → 抽 ChaoxingUi.kt
-// TODO(REF-11) 长按时长公式 125 行与 Runner:261 同构但参数不同 → MicInjector.holdMsFor(pcm, pad, min, max)
+// TODO(REF-11) 长按时长公式 144 行与 Runner:281 同构但参数不同 → MicInjector.holdMsFor(pcm, pad, min, max)
 // ==== 标记结束（行号为标记时快照，改动后请以 REFACTOR_PLAN.md 为准）====
 
 /**

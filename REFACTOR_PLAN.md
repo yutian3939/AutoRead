@@ -6,6 +6,7 @@
   `com.indidevs.android.shellom` / `com.indidevs.virtumic` 是外部依赖源码，不在范围内。
 - 代码内标记：本文每一项在对应源码位置都有 `// TODO(REF-x)` 或 `// FIXME(FIX-x)` 注释，
   括号内的 ID 与本表一一对应，可直接全局搜索定位。
+- 行号以 2026-11-29 当前工作区为准；后续改动代码后需同步更新本文和代码内标记。
 
 ## 0. 约定
 
@@ -29,15 +30,15 @@
 
 | 位置 | 函数 | 语义 |
 |------|------|------|
-| `Runner.kt:611` | `collect` | 收集 text + Rect |
-| `Runner.kt:361` | `findTextNode` | text 包含匹配，返回节点 |
-| `Runner.kt:709` | `findArrowNode` | `contentDescription` 全等匹配 |
-| `Runner.kt:538` | `findProgressIn` | 正则匹配 `x/y` |
-| `DialogueRunner.kt:310` | `collect` | 收集英文文本 |
-| `DialogueRunner.kt:212` | `findNodeIn` | text 包含匹配 |
-| `DialogueRunner.kt:380` | `findButtonNodeIn` | `trim() == label` 匹配 |
-| `DialogueRunner.kt:404` | `findButtonIn` | text 包含匹配，返回 Rect |
-| `DebugDump.kt:23` | `walk` | 打印全部 |
+| `Runner.kt:631` | `collect` | 收集 text + Rect |
+| `Runner.kt:381` | `findTextNode` | text 包含匹配，返回节点 |
+| `Runner.kt:729` | `findArrowNode` | `contentDescription` 全等匹配 |
+| `Runner.kt:558` | `findProgressIn` | 正则匹配 `x/y` |
+| `DialogueRunner.kt:328` | `collect` | 收集英文文本 |
+| `DialogueRunner.kt:230` | `findNodeIn` | text 包含匹配 |
+| `DialogueRunner.kt:398` | `findButtonNodeIn` | `trim() == label` 匹配 |
+| `DialogueRunner.kt:422` | `findButtonIn` | text 包含匹配，返回 Rect |
+| `DebugDump.kt:27` | `walk` | 打印全部 |
 
 共同骨架完全一致：`node.text` → `getBoundsInScreen` → 可见性/屏幕内过滤 → `for (i in 0 until childCount)` 递归。
 约 150 行同构代码，且「屏幕内过滤」的边界条件（`r.width() > 0`、`r.left >= 0`、`r.right <= width`）在 9 份里各写一遍，
@@ -62,10 +63,10 @@ object A11y {
 
 | 位置 | 函数 |
 |------|------|
-| `Runner.kt:641` | `longPress` |
-| `Runner.kt:748` | `nudgeRefresh`（左侧空白轻点，刷新 WebView 无障碍树） |
-| `Runner.kt:756` | `swipe` |
-| `DialogueRunner.kt:654` | `longPress` |
+| `Runner.kt:661` | `longPress` |
+| `Runner.kt:768` | `nudgeRefresh`（左侧空白轻点，刷新 WebView 无障碍树） |
+| `Runner.kt:776` | `swipe` |
+| `DialogueRunner.kt:672` | `longPress` |
 
 `longPress` 两份逐字相同；`nudgeRefresh`/`swipe` 是同一套 `Path` + `StrokeDescription` + `dispatchGesture` 样板。
 
@@ -76,7 +77,7 @@ object A11y {
 
 ### REF-3 日志（2 份 → 1 份）
 
-`Runner.kt:812` 与 `DialogueRunner.kt:667` 逐字相同：`Log.i(TAG, msg)` + `LogBus.emit(msg)`，只有 TAG 不同。
+`Runner.kt:832` 与 `DialogueRunner.kt:685` 逐字相同：`Log.i(TAG, msg)` + `LogBus.emit(msg)`，只有 TAG 不同。
 
 **计划**：`LogBus.i(tag, msg)`，两个 Runner 各留一行 `private fun log(m: String) = LogBus.i(TAG, m)`。
 **原因**：日志是全局关注点，`LogBus` 已经是唯一出口，`Log.i` 不该在业务文件里再各写一份。
@@ -84,7 +85,7 @@ object A11y {
 
 ### REF-4 `sleep`（2 份 → 1 份）
 
-`Runner.kt:773` 与 `DialogueRunner.kt:660` 逐字相同（含吞 `InterruptedException`）。
+`Runner.kt:793` 与 `DialogueRunner.kt:678` 逐字相同（含吞 `InterruptedException`）。
 
 **计划**：并入 `Gesture.kt` 所在的公共 util（`Threads.sleep(ms)`）。
 **原因**：两处各写一遍 `try/catch`，且都静默吞中断 —— 集中后才能统一处理（当前保持现状语义不变）。
@@ -94,10 +95,10 @@ object A11y {
 
 | 位置 | 函数 |
 |------|------|
-| `Runner.kt:223` | `ensureEngine` |
-| `DialogueRunner.kt:238` | `ensureEngine` |
-| `Runner.kt:783` | `ensureAccessibility` |
-| `DialogueRunner.kt:269` | `rebindAccessibility` |
+| `Runner.kt:243` | `ensureEngine` |
+| `DialogueRunner.kt:256` | `ensureEngine` |
+| `Runner.kt:803` | `ensureAccessibility` |
+| `DialogueRunner.kt:287` | `rebindAccessibility` |
 
 `ensureEngine` 两份逐行近似（连「未提权，尝试 Shizuku 提权…」「虚拟麦启动失败」文案都一样），
 差异仅在无障碍等待的位置：`Runner` 放在主循环、`DialogueRunner` 放在 `ensureEngine` 末尾。
@@ -124,11 +125,11 @@ object Engine {
 
 | 位置 | 函数 | 类型 |
 |------|------|------|
-| `DialogueRunner.kt:444` | `requestChat` | POST JSON → JSON |
-| `DialogueRunner.kt:488` | `requestTts` | POST JSON → bytes |
-| `DialogueRunner.kt:559` | `baiduTts` | GET → bytes |
-| `DialogueRunner.kt:596` | `googleTts` | GET → bytes |
-| `Pronouncer.kt:42` | `download` | GET → 文件 |
+| `DialogueRunner.kt:462` | `requestChat` | POST JSON → JSON |
+| `DialogueRunner.kt:506` | `requestTts` | POST JSON → bytes |
+| `DialogueRunner.kt:577` | `baiduTts` | GET → bytes |
+| `DialogueRunner.kt:614` | `googleTts` | GET → bytes |
+| `Pronouncer.kt:48` | `download` | GET → 文件 |
 
 样板：`(url.openConnection() as HttpURLConnection).apply { connectTimeout/readTimeout/requestMethod/doOutput/setRequestProperty }`
 → `responseCode !in 200..299` 分支 + errorStream 取错误体。超时值散落（4000/5000、10000/20000、15000/30000）。
@@ -142,14 +143,14 @@ object Engine {
 
 | 位置 | 内容 |
 |------|------|
-| `DialogueRunner.kt:518` | 临时文件 → `decodeFileToPcm48k` → 删 |
-| `DialogueRunner.kt:575` | 同上 |
-| `DialogueRunner.kt:612` | 同上 |
+| `DialogueRunner.kt:536` | 临时文件 → `decodeFileToPcm48k` → 删 |
+| `DialogueRunner.kt:593` | 同上 |
+| `DialogueRunner.kt:630` | 同上 |
 
 `baiduTts` 与 `googleTts` 除 URL 与日志前缀外**一字不差**（各 40 行）。三处都有同样的
 「写临时文件 → 解码 → `runCatching { file.delete() }`」。
-另外 `ShortArray` 拼接（`sumOf` + `System.arraycopy` 循环）在 `DialogueRunner.kt:582`、`:619`、
-`Pronouncer.kt:140` 各写一遍。
+另外 `ShortArray` 拼接（`sumOf` + `System.arraycopy` 循环）在 `DialogueRunner.kt:600`、`:637`、
+`Pronouncer.kt:146` 各写一遍。
 
 **计划**：`Pronouncer.decodeUrl(url, headers): ShortArray?` + `fun List<ShortArray>.concat(): ShortArray`。
 `baiduTts` / `googleTts` 收敛为 `ttsByUrl(cfg)` 一处，配置只留 URL 模板与 UA。
@@ -161,8 +162,8 @@ object Engine {
 
 | 位置 | 深度 |
 |------|------|
-| `Runner.kt:336` `clickText` | 3 |
-| `DialogueRunner.kt:185` `clickNodeOrParent` | **4** |
+| `Runner.kt:356` `clickText` | 3 |
+| `DialogueRunner.kt:203` `clickNodeOrParent` | **4** |
 
 **计划**：`A11y.click(node, maxDepth = 4)` 统一。
 **原因**：不只是重复，是**行为不一致**：同一个按钮在单词流程点不中、在对话流程可能点中。
@@ -172,7 +173,7 @@ object Engine {
 
 ### REF-9 SharedPreferences getter/setter 样板
 
-`DialogueSettings.kt` 88 行中约 60 行是 `getString(k, d) ?: d` + 一行 `edit().putXxx().apply()`，共 10 组；
+`DialogueSettings.kt` 92 行中约 55 行是 `getString(k, d) ?: d` + 一行 `edit().putXxx().apply()`，共 9 组；
 `TaskSettings.kt` 3 组同构。
 
 **计划**：`SharedPrefs.kt` 提供 `by stringPref(key, default)` / `by floatPref` / `by intPref` / `by boolPref` 委托。
@@ -184,17 +185,17 @@ object Engine {
 
 | 常量 | 重复位置 |
 |------|----------|
-| `CJK` 42 字表 | `Runner.kt:817`、`DialogueRunner.kt:672`（**完整重复**） |
-| `"你已完成全部练习"` | `Runner.kt:132/143/597/654` |
-| `"长按说话"` | `Runner.kt:591`、`DialogueRunner.kt:121/345` |
-| `"Next slide"` / `"Previous slide"` | `Runner.kt:695/698` |
-| 兜底按钮坐标 `height * 94 / 100` | `Runner.kt:278`、`DialogueRunner.kt:123` |
-| `"autoread_overlay"` | `OverlayService.kt:71`（prefs）、`:92`（channel id）、`:467` |
-| `"com.chaoxing.mobile"` | `DialogueRunner.kt:329` |
-| 正则 `(\d{1,3})\s*/\s*(\d{1,3})` | `Runner.kt:542`、`:566` |
+| `CJK` 汉字表 | `Runner.kt:837`、`DialogueRunner.kt:690`（**完整重复**） |
+| `"你已完成全部练习"` | `Runner.kt:152/163/617/674` |
+| `"长按说话"` | `Runner.kt:611`、`DialogueRunner.kt:139/363` |
+| `"Next slide"` / `"Previous slide"` | `Runner.kt:715/718` |
+| 兜底按钮坐标 `height * 94 / 100` | `Runner.kt:298`、`DialogueRunner.kt:141` |
+| `"autoread_overlay"` | `OverlayService.kt:79`（prefs）、`:100`（channel id）、`:475` |
+| `"com.chaoxing.mobile"` | `DialogueRunner.kt:347` |
+| 正则 `(\d{1,3})\s*/\s*(\d{1,3})` | `Runner.kt:562`、`:586` |
 
 **计划**：新增 `ChaoxingUi.kt`，集中文案、包名、进度正则、兜底坐标；`CJK` 表只留一份。
-**原因**：`CJK` 表是**复制粘贴的 42 个汉字**，两边一旦不同步，单词/对话流程对「是不是中文」的判断就会分叉。
+**原因**：`CJK` 表是**复制粘贴的整张汉字表**，两边一旦不同步，单词/对话流程对「是不是中文」的判断就会分叉。
 **风险**：低。
 **验证**：构建通过 + 空跑日志一致；注意 `autoread_overlay` 同时被用作 prefs 名与 channel id，拆分时 channel id 改名会导致通知渠道重建。
 
@@ -202,8 +203,8 @@ object Engine {
 
 | 位置 | 公式 |
 |------|------|
-| `Runner.kt:261` | `(pcm.size*1000/SAMPLE_RATE + 1000).coerceIn(3000, 6000)` |
-| `DialogueRunner.kt:125` | `(audioMs + 800).coerceIn(2500, 30000)` |
+| `Runner.kt:281` | `(pcm.size*1000/SAMPLE_RATE + 1000).coerceIn(3000, 6000)` |
+| `DialogueRunner.kt:144` | `(audioMs + 800).coerceIn(2500, 30000)` |
 
 **计划**：`MicInjector.holdMsFor(pcm, padMs, minMs, maxMs)`。
 **原因**：同一个「音频时长换算 + 补偿」公式写两遍且参数不同，属于隐式约定，集中后参数显式化。
@@ -216,15 +217,15 @@ object Engine {
 
 ### FIX-1 `Runner.awaitRegistration` 是死代码
 
-`Runner.kt:454`，全项目零调用（`waitScore` 承担了同等职责）。
+`Runner.kt:474`，全项目零调用（`waitScore` 承担了同等职责）。
 **处置**：删除。**原因**：无效代码会误导后续维护者以为注册检测有两套策略。
 
 ### FIX-2 `Runner.reviewLowWords` 是死代码，「完成后回读」功能未接线
 
-`Runner.kt:381` 定义，**全项目零调用**。
+`Runner.kt:401` 定义，**全项目零调用**。
 
 这导致设置项 `reviewAfterComplete` 的实际行为与 UI 文案不符：
-`SettingsActivity.kt:62` 显示「完成后继续往后读」，`Runner.kt:141` 也确实会忽略完成横幅继续往后，
+`SettingsActivity.kt:62` 显示「完成后继续往后读」，`Runner.kt:161` 也确实会忽略完成横幅继续往后，
 但**「回读低于阈值的单词」这一半功能完全没跑**——`reviewLowWords` 从未被调用。
 
 **处置**：二选一，需你先确认产品意图：
@@ -233,10 +234,10 @@ object Engine {
 **原因**：这是功能缺失，不是风格问题。
 **风险**：(a) 会引入真机行为变化（自动往前翻页 + 重读），必须单独验证。
 
-### FIX-3 `Runner.handleOutcome` 5 个分支里 4 个不可达
+### FIX-3 `Runner.handleOutcome` 6 个分支里 5 个不可达
 
-`Runner.kt:414`。唯一调用点是 `Runner.kt:298` 的 `is Outcome.HighScore ->` 分支，
-所以 `Advanced` / `LowScore` / `Unclear` / `NotRegistered` / `Timeout` 五个分支中有四个永远不会进入
+`Runner.kt:434`。唯一调用点是 `Runner.kt:318` 的 `is Outcome.HighScore ->` 分支，
+所以 `Advanced` / `LowScore` / `Unclear` / `NotRegistered` / `Timeout` 五个分支都不会进入
 （`LowScore` 处理逻辑在 `readWord` 的 `when` 里已重复实现了一份）。
 
 **处置**：把 `handleOutcome` 收窄为 `waitForAutoAdvance(svc, page, outcome)`，只保留 `HighScore` 语义。
@@ -246,19 +247,19 @@ object Engine {
 
 ### FIX-4 `AutomationTask.kt` 注释错位
 
-`AutomationTask.kt:31-32`：
+`AutomationTask.kt:37-38`：
 ```
 /** 学习通「单词跟读」流程，底层复用现有的 Runner。 */
 /** 学习通「情景对话」流程：AI 生成英文回复，TTS 注入麦克风。 */
 object ChaoxingDialogueTask : AutomationTask {
 ```
 前一条 KDoc 描述的是单词流程，却挂在对话流程的 object 上（中间还夹了个空 KDoc）。
-**处置**：把第一条注释移到 `ChaoxingWordTask`（`:56`）上方，删掉空 KDoc。
+**处置**：把第一条注释移到 `ChaoxingWordTask`（`:62`）上方，删掉空 KDoc。
 
 ### FIX-5 `Runner` 缺少「是否在学习通」校验
 
-`DialogueRunner.isChaoxing`（`:327`）会校验 `rootInActiveWindow.packageName == "com.chaoxing.mobile"`，
-并在不在目标页时停止（`:90`）。`Runner` 完全没有这层校验，只要页面里能解析出 `x/y` 进度，
+`DialogueRunner.isChaoxing`（`:345`）会校验 `rootInActiveWindow.packageName == "com.chaoxing.mobile"`，
+并在不在目标页时停止（`:108`）。`Runner` 完全没有这层校验，只要页面里能解析出 `x/y` 进度，
 就会在**任意 App** 上开始长按屏幕并注入音频。
 
 **处置**：在 `Runner.loop` 读页前加同样的包名校验（与 REF-10 的常量一起抽）。
@@ -267,29 +268,29 @@ object ChaoxingDialogueTask : AutomationTask {
 
 ### FIX-6 `Runner.dryRun` / `maxWords` 是公开可写 `var`
 
-`Runner.kt:38-41`，而同项目其它状态位（`running` / `threshold` / `reviewAfterComplete` / `autoSubmit`）
+`Runner.kt:58-61`，而同项目其它状态位（`running` / `threshold` / `reviewAfterComplete` / `autoSubmit`）
 都是 `private` 或 `private set`。`setMaxWords` 语义也不清晰（`maxWords` 只在 `start()` 时被赋值）。
 **处置**：改为 `var ... private set`（`Runner.start` 内部已赋值，外部仅 `RunReceiver`/`LogBus` 读取）。
 
 ### FIX-7 `MicInjector.playPcm` 覆盖写，无队列
 
-`MicInjector.kt:109` 只是 `pending = pcm`。`Runner.kt:282` 调用后仅 `sleep(60)` 就长按说话，
+`MicInjector.kt:116` 只是 `pending = pcm`。`Runner.kt:302` 调用后仅 `sleep(60)` 就长按说话，
 若上一段 PCM 尚未被 feeder 消费完，`pending` 会被直接覆盖丢弃，导致注入音频被截断/静音。
 **处置**：改为 `ArrayDeque<ShortArray>`，feeder 顺序消费；或 `playPcm` 返回是否入队成功供调用方判断。
 **风险**：中。改动涉及音频线程模型，必须真机听/看录音结果。
 
 ### FIX-8 `OverlayService` 存在两套独立的运行态刷新
 
-`OverlayService.kt:493` 每条日志都 `setStatus(anyTaskRunning())`（遍历全部 task），
-`MainActivity.kt:41-47` 又每 1.2 秒 `refreshStatus()` + `adapter.refresh()`（`notifyDataSetChanged()` 全量重绑）。
+`OverlayService.kt:501` 每条日志都 `setStatus(anyTaskRunning())`（遍历全部 task），
+`MainActivity.kt:45-51` 又每 1.2 秒 `refreshStatus()` + `adapter.refresh()`（`notifyDataSetChanged()` 全量重绑）。
 **处置**：引入统一的状态回调（或复用 `LogBus` 的订阅），去掉 1.2 秒轮询。
 **原因**：两处状态可能短暂不一致；`notifyDataSetChanged` 每 1.2s 全量重绑也在丢点击焦点。
 **风险**：低-中（UI 刷新时机）。
 
 ### FIX-9 `OverlayService.onDestroy` 未清理主线程回调
 
-`OverlayService.kt:81-86` 移除了 `LogBus` 监听，但没有 `main.removeCallbacksAndMessages(null)`。
-`logListener:65` 里 `main.post { appendLog(line) }` 已入队的任务可能在 `windowManager.removeView` 之后执行，
+`OverlayService.kt:89-94` 移除了 `LogBus` 监听，但没有 `main.removeCallbacksAndMessages(null)`。
+`logListener:73` 里 `main.post { appendLog(line) }` 已入队的任务可能在 `windowManager.removeView` 之后执行，
 对已移除的 View 操作。
 **处置**：`onDestroy` 中 `main.removeCallbacksAndMessages(null)`。
 **风险**：低。

@@ -12,9 +12,9 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 // ==== REFACTOR 计划标记（分支 dlx_dev_dev，完整说明见根目录 REFACTOR_PLAN.md）====
-// FIXME(FIX-7) playPcm:109 只是覆盖写 pending，无队列。Runner:282 调用后仅 sleep(60) 就长按说话，
+// FIXME(FIX-7) playPcm:116 只是覆盖写 pending，无队列。Runner:302 调用后仅 sleep(60) 就长按说话，
 //   上一段 PCM 未消费完时会被直接丢弃 → 改 ArrayDeque 顺序消费
-// TODO(REF-11) 「pcm 时长 + 补偿，再夹到区间」的公式在 Runner:261 与 DialogueRunner:125 各写一遍且参数不同
+// TODO(REF-11) 「pcm 时长 + 补偿，再夹到区间」的公式在 Runner:281 与 DialogueRunner:144 各写一遍且参数不同
 //   → 收敛为 holdMsFor(pcm, padMs, minMs, maxMs)
 // ==== 标记结束 ====
 

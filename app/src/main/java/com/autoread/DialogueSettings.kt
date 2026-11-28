@@ -2,8 +2,8 @@ package com.autoread
 
 import android.content.Context
 
-// TODO(REF-9) 本文件 88 行里约 60 行是 getter/setter 样板（10 组），新增配置项要写三处
-//   → SharedPrefs.kt 的 by stringPref/intPref/boolPref 委托
+// TODO(REF-9) 本文件 92 行里约 55 行是 getter/setter 样板（9 组），新增配置项要写三处
+//   → SharedPrefs.kt 的 by stringPref/floatPref/intPref/boolPref 委托
 // 完整说明见根目录 REFACTOR_PLAN.md
 
 /** 情景对话流程的设置（OpenAI 兼容接口）。 */

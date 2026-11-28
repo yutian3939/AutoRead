@@ -10,8 +10,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 // ==== REFACTOR 计划标记（分支 dlx_dev_dev，完整说明见根目录 REFACTOR_PLAN.md）====
-// TODO(REF-6) download:42 的 HttpURLConnection 样板与 DialogueRunner 的 4 处重复（且超时只有 4s/5s）→ Http.kt
-// TODO(REF-7) 140 行的 ShortArray chunks 拼接与 DialogueRunner:582/:619 重复 → ShortArray.concat()；
+// TODO(REF-6) download:48 的 HttpURLConnection 样板与 DialogueRunner 的 4 处重复（且超时只有 4s/5s）→ Http.kt
+// TODO(REF-7) 146 行的 ShortArray chunks 拼接与 DialogueRunner:600/:637 重复 → ShortArray.concat()；
 //   DialogueRunner 的三处「下载 mp3 → 临时文件 → decodeFileToPcm48k → 删文件」应收敛到本文件的 decodeUrl()
 // ==== 标记结束 ====
 

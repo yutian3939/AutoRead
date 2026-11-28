@@ -4,7 +4,7 @@ import android.graphics.Rect
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 
-// TODO(REF-1) walk:23 的无障碍树递归与 Runner/DialogueRunner 的 8 份同构 → 基于 A11y.entries 重写
+// TODO(REF-1) walk:27 的无障碍树递归与 Runner/DialogueRunner 的 8 份同构 → 基于 A11y.entries 重写
 //   原因：全项目 9 处遍历共用同一套「可见 + 屏幕内」过滤条件
 // 完整说明见根目录 REFACTOR_PLAN.md
 

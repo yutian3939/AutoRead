@@ -10,23 +10,23 @@ import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 
 // ==== REFACTOR 计划标记（分支 dlx_dev_dev，完整说明见根目录 REFACTOR_PLAN.md）====
-// TODO(REF-1) 无障碍树递归遍历 4 份重复：collect:611 / findTextNode:361 / findArrowNode:709 / findProgressIn:538
+// TODO(REF-1) 无障碍树递归遍历 4 份重复：collect:631 / findTextNode:381 / findArrowNode:729 / findProgressIn:558
 //   计划 → 抽 A11y.kt，统一「可见 + 屏幕内」过滤条件
 //   原因：该边界条件全项目共 9 处各写一遍，调整一处要改九处，最容易漂移
-// TODO(REF-2) longPress:641 / nudgeRefresh:748 / swipe:756 手势样板 → 抽 Gesture.kt（与 DialogueRunner 合并）
-// TODO(REF-3) log:812 与 DialogueRunner.log:667 逐字相同 → LogBus.i(tag, msg)
-// TODO(REF-4) sleep:773 与 DialogueRunner.sleep:660 逐字相同 → 并入公共 util
-// TODO(REF-5) ensureEngine:223 / ensureAccessibility:783 与 DialogueRunner 同名实现逐行近似 → 抽 Engine.kt
+// TODO(REF-2) longPress:661 / nudgeRefresh:768 / swipe:776 手势样板 → 抽 Gesture.kt（与 DialogueRunner 合并）
+// TODO(REF-3) log:832 与 DialogueRunner.log:685 逐字相同 → LogBus.i(tag, msg)
+// TODO(REF-4) sleep:793 与 DialogueRunner.sleep:678 逐字相同 → 并入公共 util
+// TODO(REF-5) ensureEngine:243 / ensureAccessibility:803 与 DialogueRunner 同名实现逐行近似 → 抽 Engine.kt
 //   原因：提权+虚拟麦+重绑无障碍是所有流程的公共前置条件，两份漂移后只能在真机复现
-// TODO(REF-8) clickText:336 上溯父节点深度 3，DialogueRunner.clickNodeOrParent:185 是 4 → 统一到 A11y.click
+// TODO(REF-8) clickText:356 上溯父节点深度 3，DialogueRunner.clickNodeOrParent:203 是 4 → 统一到 A11y.click
 //   原因：不只是重复，是行为不一致（同一按钮一条流程点得中、另一条点不中）
-// TODO(REF-10) CJK:817 与 DialogueRunner.CJK:672 完整重复；「你已完成全部练习」「长按说话」「Next slide」等文案分散
+// TODO(REF-10) CJK:837 与 DialogueRunner.CJK:690 完整重复；「你已完成全部练习」「长按说话」「Next slide」等文案分散
 //   → 抽 ChaoxingUi.kt。原因：CJK 表一旦不同步，两条流程对「是否中文」的判断会分叉
-// FIXME(FIX-1) awaitRegistration:454 全项目零调用 → 删除
-// FIXME(FIX-2) reviewLowWords:381 全项目零调用，导致设置项 reviewAfterComplete 的「回读低分词」半边功能未接线
-// FIXME(FIX-3) handleOutcome:414 的 5 个分支只有 HighScore 可达 → 收窄为 waitForAutoAdvance
+// FIXME(FIX-1) awaitRegistration:474 全项目零调用 → 删除
+// FIXME(FIX-2) reviewLowWords:401 全项目零调用，导致设置项 reviewAfterComplete 的「回读低分词」半边功能未接线
+// FIXME(FIX-3) handleOutcome:434 的 6 个分支只有 HighScore 可达 → 收窄为 waitForAutoAdvance
 // FIXME(FIX-5) 主循环缺少学习通包名校验（DialogueRunner.isChaoxing 有），会在任意 App 上长按屏幕
-// FIXME(FIX-6) dryRun:38 / maxWords:41 是公开可写 var，与项目其它状态位风格不一致
+// FIXME(FIX-6) dryRun:58 / maxWords:61 是公开可写 var，与项目其它状态位风格不一致
 // ==== 标记结束（行号为标记时快照，改动后请以 REFACTOR_PLAN.md 为准）====
 
 /**

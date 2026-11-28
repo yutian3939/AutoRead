@@ -5,7 +5,7 @@ import android.content.Context
 // ==== REFACTOR 计划标记（分支 dlx_dev_dev，完整说明见根目录 REFACTOR_PLAN.md）====
 // FIXME(FIX-10) 类名是通用的 TaskSettings，实际只服务单词跟读（与 DialogueSettings 并存两套 auto_submit key）
 //   → 改名 WordTaskSettings，或按 taskId 分区统一
-// TODO(REF-9) getter/setter 样板（每组三行）→ SharedPrefs.kt 的 by stringPref/floatPref/boolPref 委托
+// TODO(REF-9) getter/setter 样板 → SharedPrefs.kt 的 by stringPref/floatPref/boolPref 委托
 // ==== 标记结束 ====
 
 /** 每个流程的持久化设置（目前只有单词跟读用）。 */
