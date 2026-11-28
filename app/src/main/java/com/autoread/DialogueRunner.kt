@@ -32,6 +32,16 @@ object DialogueRunner {
         thread = Thread({ loop(context.applicationContext) }, "dialogue-runner").apply { start() }
     }
 
+    /** 调试：只测试「结束练习 + 二次确认」，不跑对话。 */
+    fun testEndPractice() {
+        val svc = AutoAccessibilityService.instance
+        if (svc == null) {
+            LogBus.emit("无障碍未连接，无法测试结束练习")
+            return
+        }
+        endPractice(svc)
+    }
+
     fun stop() {
         running = false
         log("已停止")
@@ -126,7 +136,7 @@ object DialogueRunner {
         log("等待「结束练习」按钮…")
         var node: AccessibilityNodeInfo? = null
         val deadline = System.currentTimeMillis() + 30_000
-        while (System.currentTimeMillis() < deadline && running) {
+        while (System.currentTimeMillis() < deadline) {
             node = findNodeByText(svc, "结束练习")
             if (node != null) break
             sleep(500)
@@ -192,7 +202,7 @@ object DialogueRunner {
     ): AccessibilityNodeInfo? {
         if (node == null) return null
         val t = node.text?.toString()?.trim()
-        if (!t.isNullOrEmpty() && t.contains(text) && node.isVisibleToUser) {
+        if (!t.isNullOrEmpty() && t.contains(text)) {
             val r = Rect()
             node.getBoundsInScreen(r)
             if (r.width() > 0 && r.left >= 0 && r.right <= screenWidth) return node

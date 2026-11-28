@@ -23,6 +23,10 @@ class RunReceiver : BroadcastReceiver() {
                 Log.i("AutoRead.RunReceiver", "STOP")
                 Runner.stop()
             }
+            ACTION_END -> {
+                Log.i("AutoRead.RunReceiver", "END_PRACTICE")
+                DialogueRunner.testEndPractice()
+            }
             ACTION_DUMP -> {
                 Log.i("AutoRead.RunReceiver", "DUMP")
                 DebugDump.dump()
@@ -34,5 +38,6 @@ class RunReceiver : BroadcastReceiver() {
         const val ACTION_RUN = "com.autoread.RUN"
         const val ACTION_STOP = "com.autoread.STOP"
         const val ACTION_DUMP = "com.autoread.DUMP"
+        const val ACTION_END = "com.autoread.END_PRACTICE"
     }
 }

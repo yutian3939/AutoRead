@@ -73,6 +73,7 @@
                 <action android:name="com.autoread.RUN" />
                 <action android:name="com.autoread.STOP" />
                 <action android:name="com.autoread.DUMP" />
+                <action android:name="com.autoread.END_PRACTICE" />
             </intent-filter>
         </receiver>
     </application>
