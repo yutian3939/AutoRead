@@ -125,10 +125,10 @@ object Runner {
             if (page.score != null) {
                 if (page.score >= HIGH_SCORE) {
                     log("第 ${page.index}/${page.total} 词 ${page.word} 已有 ${page.score} 分 ≥80，跳过")
-                    turnPage(svc)
+                    turnPage(svc, page.index)
                 } else {
                     log("第 ${page.index}/${page.total} 词 ${page.word} 已有 ${page.score} 分 <80，翻页")
-                    turnPage(svc)
+                    turnPage(svc, page.index)
                 }
                 submitted++
                 if (limitReached(submitted)) break
@@ -254,12 +254,12 @@ object Runner {
             }
             is Outcome.LowScore -> {
                 log("得分 ${outcome.score} <80，手动翻页")
-                turnPage(svc)
+                turnPage(svc, page.index)
                 return true
             }
             is Outcome.HighScore -> {
                 log("得分 ${outcome.score} ≥80，等待学习通翻页…")
-                if (waitAdvance(svc, page.index, 8000)) {
+                if (waitAdvance(svc, page.index, 10000)) {
                     log("已自动翻页")
                 } else {
                     val now = readPage(svc)
@@ -267,8 +267,12 @@ object Runner {
                         log("检测到「你已完成全部练习」，停止（不自动提交）")
                         return true
                     }
+                    if (now.index != page.index) {
+                        log("复查发现学习通已翻页（${page.index}→${now.index}），不再手动翻")
+                        return true
+                    }
                     log("学习通未自动翻页，手动翻页")
-                    turnPage(svc)
+                    turnPage(svc, page.index)
                 }
                 return true
             }
@@ -333,7 +337,17 @@ object Runner {
         while (System.currentTimeMillis() < deadline && running) {
             sleep(400)
             val p = readPage(svc)
-            if (p.index != oldIndex) return true
+            if (p.index != oldIndex) {
+                log("检测到自动翻页：$oldIndex → ${p.index}")
+                return true
+            }
+        }
+        // 无障碍树可能滞后：超时后再等一小会儿复查一次
+        sleep(800)
+        val settle = readPage(svc).index
+        if (settle != oldIndex) {
+            log("复查发现自动翻页：$oldIndex → $settle")
+            return true
         }
         return false
     }
@@ -410,22 +424,42 @@ object Runner {
         svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private fun turnPage(svc: AutoAccessibilityService) {
+    private fun turnPage(svc: AutoAccessibilityService, expectedIndex: Int = -1) {
         val mx = svc.resources.displayMetrics.widthPixels
         val my = svc.resources.displayMetrics.heightPixels
-        val before = readPage(svc).index
-        swipe(svc, mx * 0.85f, my * 0.45f, mx * 0.15f, my * 0.45f)
+        // 连续读两次，避开无障碍树滞后导致的误判
+        val first = readPage(svc)
+        sleep(400)
+        val second = readPage(svc)
+        val beforePage = if (second.index != 0) second else first
+        if (expectedIndex > 0 && beforePage.index != expectedIndex) {
+            log("页面已变化（$expectedIndex→${beforePage.index}），跳过手动翻页")
+            return
+        }
+        val before = beforePage.index
+        swipe(svc, mx * 0.83f, my * 0.45f, mx * 0.28f, my * 0.45f)
         sleep(1200)
         var after = readPage(svc).index
+        // 页面动画有延迟：先多等一会儿再判断，避免连续两次滑动导致"翻了又翻回来"
         if (after == before) {
-            swipe(svc, mx * 0.85f, my * 0.45f, mx * 0.15f, my * 0.45f)
-            sleep(1000)
+            sleep(900)
             after = readPage(svc).index
         }
+        if (after == before) {
+            swipe(svc, mx * 0.83f, my * 0.45f, mx * 0.28f, my * 0.45f)
+            sleep(1200)
+            after = readPage(svc).index
+        }
+        // 给学习通自己的自动翻页留出时间，避免"我们翻了、它也翻了"造成来回跳
+        if (after - before > 1) {
+            sleep(1800)
+            after = readPage(svc).index
+        }
+        log("手动翻页：$before → $after")
         var overshoot = after - before - 1
         while (overshoot > 0) {
-            swipe(svc, mx * 0.15f, my * 0.45f, mx * 0.85f, my * 0.45f)
-            sleep(900)
+            swipe(svc, mx * 0.28f, my * 0.45f, mx * 0.83f, my * 0.45f)
+            sleep(1200)
             overshoot--
         }
     }
@@ -441,7 +475,7 @@ object Runner {
             moveTo(fromX, fromY)
             lineTo(toX, toY)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 260)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 500)
         svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
