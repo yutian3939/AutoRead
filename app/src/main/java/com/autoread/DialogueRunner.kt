@@ -51,6 +51,7 @@ object DialogueRunner {
         val rounds = DialogueSettings.rounds(ctx)
         val ttsModel = DialogueSettings.ttsModel(ctx)
         val voice = DialogueSettings.voice(ctx)
+        val ttsProvider = DialogueSettings.ttsProvider(ctx)
 
         log("情景对话启动：轮数=$rounds，模型=$model，TTS=$ttsModel/$voice")
         if (apiKey.isBlank()) {
@@ -84,18 +85,12 @@ object DialogueRunner {
             }
             log("AI 回复：$reply")
 
-            var pcm = requestTts(baseUrl, apiKey, ttsModel, voice, reply)
-            var ttsSource = "api"
+            var pcm = synth(reply, ttsProvider, baseUrl, apiKey, ttsModel, voice)
             if (pcm == null || pcm.isEmpty()) {
-                log("接口不支持 /audio/speech，改用 Google TTS 兜底…")
-                pcm = googleTts(reply)
-                ttsSource = "google"
-            }
-            if (pcm == null || pcm.isEmpty()) {
-                log("TTS 失败（接口与 Google 兜底都不可用）")
+                log("TTS 失败（当前方案不可用，可在设置里换方案）")
                 break
             }
-            log("TTS 就绪：$ttsSource，${pcm.size} 采样")
+            log("TTS 就绪：${pcm.size} 采样")
 
             val before = readEnglishTexts(svc).toSet()
             val button = findButton(svc, "长按说话")
@@ -342,6 +337,73 @@ object DialogueRunner {
         pcm
     }.getOrElse {
         log("tts 请求失败：${it.message}")
+        null
+    }
+
+    private fun synth(
+        text: String,
+        provider: String,
+        baseUrl: String,
+        apiKey: String,
+        ttsModel: String,
+        voice: String
+    ): ShortArray? {
+        return when (provider) {
+            "api" -> {
+                log("TTS 方案：接口 /audio/speech")
+                requestTts(baseUrl, apiKey, ttsModel, voice, text)
+            }
+            "baidu" -> {
+                log("TTS 方案：百度翻译（免费）")
+                baiduTts(text)
+            }
+            "google" -> {
+                log("TTS 方案：Google 翻译")
+                googleTts(text)
+            }
+            else -> {
+                log("TTS 方案：自动")
+                requestTts(baseUrl, apiKey, ttsModel, voice, text)
+                    ?: baiduTts(text)
+                    ?: googleTts(text)
+            }
+        }
+    }
+
+    /** 百度翻译免费 TTS，国内可直连。 */
+    private fun baiduTts(text: String): ShortArray? = runCatching {
+        val chunks = splitForTts(text)
+        val result = ArrayList<ShortArray>()
+        for (chunk in chunks) {
+            val q = java.net.URLEncoder.encode(chunk, "UTF-8")
+            val url = URL("https://fanyi.baidu.com/gettts?lan=en&text=$q&spd=3&source=web")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
+                readTimeout = 20000
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            if (conn.responseCode !in 200..299) {
+                log("百度 TTS HTTP ${conn.responseCode}")
+                return null
+            }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            val file = File(System.getProperty("java.io.tmpdir"), "btts_${System.currentTimeMillis()}.mp3")
+            file.writeBytes(bytes)
+            val pcm = Pronouncer.decodeFileToPcm48k(file)
+            runCatching { file.delete() }
+            result.add(pcm)
+        }
+        if (result.isEmpty()) return null
+        val total = result.sumOf { it.size }
+        val out = ShortArray(total)
+        var pos = 0
+        for (part in result) {
+            System.arraycopy(part, 0, out, pos, part.size)
+            pos += part.size
+        }
+        out
+    }.getOrElse {
+        log("百度 TTS 失败：${it.message}")
         null
     }
 

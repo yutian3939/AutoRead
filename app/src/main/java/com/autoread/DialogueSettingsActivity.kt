@@ -7,6 +7,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.slider.Slider
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 
 class DialogueSettingsActivity : AppCompatActivity() {
@@ -23,6 +24,23 @@ class DialogueSettingsActivity : AppCompatActivity() {
         val prompt = findViewById<TextInputEditText>(R.id.input_prompt)
         val ttsModel = findViewById<TextInputEditText>(R.id.input_tts_model)
         val voice = findViewById<TextInputEditText>(R.id.input_voice)
+        val provider = findViewById<MaterialAutoCompleteTextView>(R.id.input_tts_provider)
+        val providerValues = listOf("auto", "api", "baidu", "google")
+        val providerLabels = listOf(
+            "自动（接口 → 百度 → Google）",
+            "仅接口 /audio/speech",
+            "百度翻译（国内可用，免费）",
+            "Google 翻译（需代理）"
+        )
+        provider.setSimpleItems(providerLabels.toTypedArray())
+        provider.setText(
+            providerLabels[providerValues.indexOf(DialogueSettings.ttsProvider(this)).coerceAtLeast(0)],
+            false
+        )
+        provider.setOnItemClickListener { _, _, position, _ ->
+            DialogueSettings.setTtsProvider(this, providerValues[position])
+        }
+
         val roundsText = findViewById<TextView>(R.id.text_rounds)
         val slider = findViewById<Slider>(R.id.slider_rounds)
 
@@ -48,6 +66,11 @@ class DialogueSettingsActivity : AppCompatActivity() {
             DialogueSettings.setTtsModel(this, ttsModel.text?.toString()?.trim().orEmpty())
             DialogueSettings.setVoice(this, voice.text?.toString()?.trim().orEmpty())
             DialogueSettings.setRounds(this, slider.value.toInt())
+            val currentLabel = provider.text?.toString().orEmpty()
+            val providerIndex = providerLabels.indexOf(currentLabel)
+            if (providerIndex >= 0) {
+                DialogueSettings.setTtsProvider(this, providerValues[providerIndex])
+            }
             Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
             finish()
         }
