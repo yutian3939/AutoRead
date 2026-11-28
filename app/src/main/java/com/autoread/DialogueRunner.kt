@@ -40,7 +40,13 @@ object DialogueRunner {
     private fun loop(ctx: Context) {
         val baseUrl = DialogueSettings.baseUrl(ctx)
         val apiKey = DialogueSettings.apiKey(ctx)
-        val model = DialogueSettings.model(ctx)
+        var model = DialogueSettings.model(ctx)
+        if (baseUrl.contains("deepseek", ignoreCase = true) &&
+            model == DialogueSettings.DEFAULT_MODEL
+        ) {
+            model = "deepseek-chat"
+            log("检测到 DeepSeek 接口，模型自动改用 deepseek-chat")
+        }
         val systemPrompt = DialogueSettings.prompt(ctx)
         val rounds = DialogueSettings.rounds(ctx)
         val ttsModel = DialogueSettings.ttsModel(ctx)
@@ -78,11 +84,18 @@ object DialogueRunner {
             }
             log("AI 回复：$reply")
 
-            val pcm = requestTts(baseUrl, apiKey, ttsModel, voice, reply)
+            var pcm = requestTts(baseUrl, apiKey, ttsModel, voice, reply)
+            var ttsSource = "api"
             if (pcm == null || pcm.isEmpty()) {
-                log("TTS 失败（检查接口是否支持 /audio/speech）")
+                log("接口不支持 /audio/speech，改用 Google TTS 兜底…")
+                pcm = googleTts(reply)
+                ttsSource = "google"
+            }
+            if (pcm == null || pcm.isEmpty()) {
+                log("TTS 失败（接口与 Google 兜底都不可用）")
                 break
             }
+            log("TTS 就绪：$ttsSource，${pcm.size} 采样")
 
             val before = readEnglishTexts(svc).toSet()
             val button = findButton(svc, "长按说话")
@@ -330,6 +343,63 @@ object DialogueRunner {
     }.getOrElse {
         log("tts 请求失败：${it.message}")
         null
+    }
+
+    /** 无 key 的兜底 TTS：Google 翻译语音，按句切分后拼接。 */
+    private fun googleTts(text: String): ShortArray? = runCatching {
+        val chunks = splitForTts(text)
+        val result = ArrayList<ShortArray>()
+        for (chunk in chunks) {
+            val q = java.net.URLEncoder.encode(chunk, "UTF-8")
+            val url = URL("https://translate.google.com/translate_tts?ie=UTF-8&q=$q&tl=en&client=tw-ob")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
+                readTimeout = 20000
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            if (conn.responseCode !in 200..299) {
+                log("google tts HTTP ${conn.responseCode}")
+                return null
+            }
+            val bytes = conn.inputStream.use { it.readBytes() }
+            val file = File(System.getProperty("java.io.tmpdir"), "gtts_${System.currentTimeMillis()}.mp3")
+            file.writeBytes(bytes)
+            val pcm = Pronouncer.decodeFileToPcm48k(file)
+            runCatching { file.delete() }
+            result.add(pcm)
+        }
+        if (result.isEmpty()) return null
+        val total = result.sumOf { it.size }
+        val out = ShortArray(total)
+        var pos = 0
+        for (part in result) {
+            System.arraycopy(part, 0, out, pos, part.size)
+            pos += part.size
+        }
+        out
+    }.getOrElse {
+        log("google tts 失败：${it.message}")
+        null
+    }
+
+    private fun splitForTts(text: String): List<String> {
+        val sentences = text.split(Regex("""(?<=[.!?])\s+"""))
+        val chunks = ArrayList<String>()
+        val sb = StringBuilder()
+        for (sentence in sentences) {
+            if (sb.isNotEmpty() && sb.length + sentence.length > 150) {
+                chunks.add(sb.toString())
+                sb.setLength(0)
+            }
+            if (sentence.length > 150) {
+                chunks.add(sentence.take(150))
+            } else {
+                if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(sentence)
+            }
+        }
+        if (sb.isNotEmpty()) chunks.add(sb.toString())
+        return if (chunks.isEmpty()) listOf(text.take(150)) else chunks
     }
 
     // ------------------------------------------------------------ gesture

@@ -33,7 +33,9 @@ class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private var root: LinearLayout? = null
     private lateinit var statusView: TextView
+    private lateinit var taskLabel: TextView
     private lateinit var logView: TextView
+    private var selectedTaskId: String = ""
     private var logScroll: ScrollView? = null
     private val main = Handler(Looper.getMainLooper())
     private val lines = ArrayDeque<String>()
@@ -44,8 +46,10 @@ class OverlayService : Service() {
         super.onCreate()
         startForeground(2, buildNotification())
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        selectedTaskId = getSharedPreferences("autoread_overlay", MODE_PRIVATE)
+            .getString("task_id", "") ?: ""
         buildOverlay()
-        Runner.addLogListener(logListener)
+        LogBus.addListener(logListener)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -53,7 +57,7 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        Runner.removeLogListener(logListener)
+        LogBus.removeListener(logListener)
         root?.let { runCatching { windowManager.removeView(it) } }
         root = null
         super.onDestroy()
@@ -157,9 +161,10 @@ class OverlayService : Service() {
             setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
             stateListAnimator = null
             setOnClickListener {
+                val task = selectedTask()
                 setStatus(true)
-                appendLog("点击开始")
-                Runner.start(applicationContext, dryRun = false)
+                appendLog("开始：${task.title}")
+                task.start(applicationContext)
             }
         }
 
@@ -171,7 +176,7 @@ class OverlayService : Service() {
             setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
             stateListAnimator = null
             setOnClickListener {
-                Runner.stop()
+                TaskRegistry.tasks.forEach { runCatching { it.stop() } }
                 setStatus(false)
             }
         }
@@ -202,8 +207,17 @@ class OverlayService : Service() {
             addView(logView)
         }
 
+        taskLabel = TextView(this).apply {
+            setTextColor(Color.parseColor("#B9D8C4"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(0, dp(6f), 0, dp(2f))
+            setOnClickListener { cycleTask() }
+        }
+
         panel.addView(titleRow)
+        panel.addView(taskLabel)
         panel.addView(buttonRow)
+        updateTaskLabel()
         panel.addView(
             logScroll,
             LinearLayout.LayoutParams(dp(300f), dp(132f))
@@ -218,6 +232,27 @@ class OverlayService : Service() {
         }
     }
 
+    private fun selectedTask(): AutomationTask =
+        TaskRegistry.tasks.firstOrNull { it.id == selectedTaskId } ?: TaskRegistry.tasks[0]
+
+    private fun anyTaskRunning(): Boolean =
+        TaskRegistry.tasks.any { runCatching { it.isRunning() }.getOrDefault(false) }
+
+    private fun cycleTask() {
+        val tasks = TaskRegistry.tasks
+        if (tasks.isEmpty()) return
+        val idx = tasks.indexOfFirst { it.id == selectedTaskId }.coerceAtLeast(0)
+        val next = tasks[(idx + 1) % tasks.size]
+        selectedTaskId = next.id
+        getSharedPreferences("autoread_overlay", MODE_PRIVATE)
+            .edit().putString("task_id", next.id).apply()
+        updateTaskLabel()
+    }
+
+    private fun updateTaskLabel() {
+        taskLabel.text = "任务：${selectedTask().title}（点切换）"
+    }
+
     private fun setStatus(running: Boolean) {
         statusView.text = if (running) "运行中" else "已停止"
         statusView.setBackgroundResource(
@@ -229,7 +264,7 @@ class OverlayService : Service() {
         lines.addLast(line)
         while (lines.size > 100) lines.removeFirst()
         logView.text = lines.joinToString("\n")
-        setStatus(Runner.isRunning())
+        setStatus(anyTaskRunning())
         logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 }
