@@ -13,6 +13,7 @@ object DialogueSettings {
     private const val KEY_TTS_MODEL = "tts_model"
     private const val KEY_VOICE = "voice"
     private const val KEY_TTS_PROVIDER = "tts_provider"
+    private const val KEY_AUTO_SUBMIT = "auto_submit"
 
     const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
     const val DEFAULT_MODEL = "gpt-4o-mini"
@@ -62,6 +63,13 @@ object DialogueSettings {
 
     fun setTtsModel(context: Context, value: String) {
         prefs(context).edit().putString(KEY_TTS_MODEL, value).apply()
+    }
+
+    fun autoSubmit(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_SUBMIT, false)
+
+    fun setAutoSubmit(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_SUBMIT, value).apply()
     }
 
     fun ttsProvider(context: Context): String =

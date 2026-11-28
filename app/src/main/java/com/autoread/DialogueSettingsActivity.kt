@@ -7,6 +7,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.slider.Slider
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 
@@ -39,6 +40,12 @@ class DialogueSettingsActivity : AppCompatActivity() {
         )
         provider.setOnItemClickListener { _, _, position, _ ->
             DialogueSettings.setTtsProvider(this, providerValues[position])
+        }
+
+        val endSwitch = findViewById<MaterialSwitch>(R.id.switch_end)
+        endSwitch.isChecked = DialogueSettings.autoSubmit(this)
+        endSwitch.setOnCheckedChangeListener { _, checked ->
+            DialogueSettings.setAutoSubmit(this, checked)
         }
 
         val roundsText = findViewById<TextView>(R.id.text_rounds)

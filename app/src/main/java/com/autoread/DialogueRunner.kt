@@ -52,6 +52,7 @@ object DialogueRunner {
         val ttsModel = DialogueSettings.ttsModel(ctx)
         val voice = DialogueSettings.voice(ctx)
         val ttsProvider = DialogueSettings.ttsProvider(ctx)
+        val autoSubmit = DialogueSettings.autoSubmit(ctx)
 
         log("情景对话启动：轮数=$rounds，模型=$model，TTS=$ttsModel/$voice")
         if (apiKey.isBlank()) {
@@ -113,7 +114,94 @@ object DialogueRunner {
             }
             sleep(600)
         }
+        if (autoSubmit && running) {
+            val svc = AutoAccessibilityService.instance
+            if (svc != null) endPractice(svc)
+        }
         finish()
+    }
+
+    /** 点击左下角「结束练习」，并处理二次确认。 */
+    private fun endPractice(svc: AutoAccessibilityService) {
+        log("等待「结束练习」按钮…")
+        var node: AccessibilityNodeInfo? = null
+        val deadline = System.currentTimeMillis() + 30_000
+        while (System.currentTimeMillis() < deadline && running) {
+            node = findNodeByText(svc, "结束练习")
+            if (node != null) break
+            sleep(500)
+        }
+        if (node == null) {
+            log("未找到「结束练习」按钮，放弃提交")
+            return
+        }
+        val clicked = clickNodeOrParent(node)
+        log(if (clicked) "已点击「结束练习」" else "点击「结束练习」失败")
+        sleep(1500)
+        val confirmLabels = listOf("确认结束", "确定结束", "确认", "确定", "提交")
+        var confirmed = false
+        for (label in confirmLabels) {
+            if (clickLabel(svc, label)) {
+                log("已点击二次确认：$label")
+                confirmed = true
+                break
+            }
+        }
+        if (!confirmed) {
+            log("未发现二次确认弹窗（可能直接结束）")
+        }
+        sleep(1500)
+    }
+
+    private fun clickLabel(svc: AutoAccessibilityService, label: String): Boolean {
+        val node = findNodeByText(svc, label) ?: return false
+        return clickNodeOrParent(node)
+    }
+
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+        if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+            return true
+        }
+        var parent = node.parent
+        var depth = 0
+        while (parent != null && depth < 4) {
+            if (parent.isClickable &&
+                runCatching { parent.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            ) {
+                return true
+            }
+            parent = parent.parent
+            depth++
+        }
+        return false
+    }
+
+    private fun findNodeByText(
+        svc: AutoAccessibilityService,
+        text: String
+    ): AccessibilityNodeInfo? {
+        val root = svc.rootInActiveWindow ?: return null
+        val width = svc.resources.displayMetrics.widthPixels
+        return findNodeIn(root, text, width)
+    }
+
+    private fun findNodeIn(
+        node: AccessibilityNodeInfo?,
+        text: String,
+        screenWidth: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val t = node.text?.toString()?.trim()
+        if (!t.isNullOrEmpty() && t.contains(text) && node.isVisibleToUser) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.left >= 0 && r.right <= screenWidth) return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findNodeIn(node.getChild(i), text, screenWidth)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun finish() {
