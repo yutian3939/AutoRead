@@ -420,9 +420,10 @@ object Runner {
     private fun turnPage(svc: AutoAccessibilityService, expectedIndex: Int = -1) {
         val mx = svc.resources.displayMetrics.widthPixels
         val my = svc.resources.displayMetrics.heightPixels
-        // 连续读两次，避开无障碍树滞后导致的误判
+        // 连续读两次，并在中间轻点屏幕空白处促使 WebView 刷新无障碍树
         val first = readPage(svc)
-        sleep(400)
+        nudgeRefresh(svc)
+        sleep(900)
         val second = readPage(svc)
         val beforePage = if (second.index != 0) second else first
         if (expectedIndex > 0 && beforePage.index != expectedIndex) {
@@ -459,6 +460,15 @@ object Runner {
             sleep(1200)
             overshoot--
         }
+    }
+
+    /** 在页面左侧空白处轻点一下：不触发业务，只促使 WebView 刷新无障碍树。 */
+    private fun nudgeRefresh(svc: AutoAccessibilityService) {
+        val w = svc.resources.displayMetrics.widthPixels
+        val h = svc.resources.displayMetrics.heightPixels
+        val path = Path().apply { moveTo(w * 0.02f, h * 0.25f) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     private fun swipe(
