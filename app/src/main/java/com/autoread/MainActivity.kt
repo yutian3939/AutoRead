@@ -32,6 +32,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 
+// FIXME(FIX-8) refreshTask:41 每 1.2s 做一次 refreshStatus + notifyDataSetChanged（全量重绑，会丢点击焦点），
+//   与 OverlayService:493 的 setStatus 构成两套独立状态源 → 统一为一个状态回调
+// 完整说明见根目录 REFACTOR_PLAN.md
+
 class MainActivity : AppCompatActivity() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
