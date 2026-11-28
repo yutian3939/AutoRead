@@ -125,15 +125,24 @@ object Runner {
                 break
             }
 
-            // 已经有分数
+            // 已经有分数：先等 650ms 复查，避免读到上一页残留的分数
             if (page.score != null) {
-                if (page.score >= HIGH_SCORE) {
-                    log("第 ${page.index}/${page.total} 词 ${page.word} 已有 ${page.score} 分 ≥80，跳过")
-                    turnPage(svc, page.index)
-                } else {
-                    log("第 ${page.index}/${page.total} 词 ${page.word} 已有 ${page.score} 分 <80，翻页")
-                    turnPage(svc, page.index)
+                sleep(650)
+                val p2 = readPage(svc)
+                if (p2.index != page.index ||
+                    (p2.word != null && p2.word != page.word) ||
+                    p2.score == null
+                ) {
+                    // 分数是上一页残留或页面正在切换，忽略这次读数
+                    continue
                 }
+                val score = p2.score
+                if (score >= HIGH_SCORE) {
+                    log("第 ${p2.index}/${p2.total} 词 ${p2.word} 已有 $score 分 ≥80，跳过")
+                } else {
+                    log("第 ${p2.index}/${p2.total} 词 ${p2.word} 已有 $score 分 <80，翻页")
+                }
+                turnPage(svc, p2.index)
                 submitted++
                 if (limitReached(submitted)) break
                 continue
@@ -376,19 +385,24 @@ object Runner {
     /** 轻量读取页码：只遍历文本节点找 "x/y"。 */
     private fun readProgressIndex(svc: AutoAccessibilityService): Int {
         val root = svc.rootInActiveWindow ?: return -1
-        return findProgressIn(root) ?: -1
+        val screenWidth = svc.resources.displayMetrics.widthPixels
+        return findProgressIn(root, screenWidth) ?: -1
     }
 
-    private fun findProgressIn(node: AccessibilityNodeInfo?): Int? {
+    private fun findProgressIn(node: AccessibilityNodeInfo?, screenWidth: Int): Int? {
         if (node == null) return null
         val t = node.text?.toString()
         if (!t.isNullOrEmpty() && node.isVisibleToUser) {
             Regex("(\\d{1,3})\\s*/\\s*(\\d{1,3})").find(t)?.let {
-                return it.groupValues[1].toIntOrNull()
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.left >= 0 && rect.right <= screenWidth) {
+                    return it.groupValues[1].toIntOrNull()
+                }
             }
         }
         for (i in 0 until node.childCount) {
-            val r = findProgressIn(node.getChild(i))
+            val r = findProgressIn(node.getChild(i), screenWidth)
             if (r != null) return r
         }
         return null
@@ -398,8 +412,9 @@ object Runner {
 
     private fun readPage(svc: AutoAccessibilityService): Page {
         val root = svc.rootInActiveWindow
+        val screenWidth = svc.resources.displayMetrics.widthPixels
         val entries = ArrayList<Pair<String, Rect>>()
-        collect(root, entries)
+        collect(root, entries, screenWidth)
 
         val texts = entries.map { it.first }
         val progress = texts.firstNotNullOfOrNull { t ->
@@ -437,17 +452,24 @@ object Runner {
         )
     }
 
-    private fun collect(node: AccessibilityNodeInfo?, out: MutableList<Pair<String, Rect>>) {
+    private fun collect(
+        node: AccessibilityNodeInfo?,
+        out: MutableList<Pair<String, Rect>>,
+        screenWidth: Int
+    ) {
         if (node == null) return
         val t = node.text?.toString()?.trim()
-        // WebView 里会预置不可见的"完成"横幅，必须过滤不可见节点
+        // WebView 是横向轮播：所有词都在树里，只有当前页的节点完整落在屏幕内。
+        // 必须同时过滤不可见节点和部分移出屏幕的相邻页，否则会读到上一页的分数。
         if (!t.isNullOrEmpty() && node.isVisibleToUser) {
             val r = Rect()
             node.getBoundsInScreen(r)
-            if (r.width() > 0 && r.height() > 0 && r.bottom > 0) out.add(t to r)
+            if (r.width() > 0 && r.height() > 0 && r.left >= 0 && r.right <= screenWidth) {
+                out.add(t to r)
+            }
         }
         for (i in 0 until node.childCount) {
-            collect(node.getChild(i), out)
+            collect(node.getChild(i), out, screenWidth)
         }
     }
 
@@ -467,9 +489,6 @@ object Runner {
     }
 
     private fun turnPage(svc: AutoAccessibilityService, expectedIndex: Int = -1) {
-        val mx = svc.resources.displayMetrics.widthPixels
-        val my = svc.resources.displayMetrics.heightPixels
-
         val beforePage = readPageFresh(svc)
         if (expectedIndex > 0 && beforePage.index != expectedIndex) {
             log("学习通已自动翻页（$expectedIndex→${beforePage.index}），不手动翻")
@@ -480,30 +499,75 @@ object Runner {
             return
         }
         val before = beforePage.index
+        var after = before
+        var clickedArrow = false
 
-        swipeLeft(svc, mx, my)
-        sleep(1500)
-        var after = readPageFresh(svc).index
-        if (after == before) {
-            sleep(1000)
+        // 优先点「下一页」箭头（Next slide），比滑动稳定
+        for (i in 0 until 3) {
+            if (!clickNextArrow(svc)) break
+            clickedArrow = true
+            sleep(1400)
             after = readPageFresh(svc).index
-        }
-        if (after == before) {
-            log("第一次滑动未生效，补滑一次")
-            swipeLeft(svc, mx, my)
-            sleep(2000)
-            after = readPageFresh(svc).index
+            if (after != before) break
         }
 
-        // 超翻修正：最多回退两次
+        if (after == before) {
+            log(if (clickedArrow) "箭头未生效，改用滑动" else "未找到下一页箭头，改用滑动")
+            swipeLeft(svc, svc.resources.displayMetrics.widthPixels, svc.resources.displayMetrics.heightPixels)
+            sleep(1500)
+            after = readPageFresh(svc).index
+            if (after == before) {
+                sleep(1000)
+                after = readPageFresh(svc).index
+            }
+        }
+
+        // 超翻修正：优先点「上一页」箭头
         var guard = 0
         while (after - before > 1 && guard < 2) {
-            swipeRight(svc, mx, my)
-            sleep(1800)
+            if (!clickPrevArrow(svc)) {
+                swipeRight(svc, svc.resources.displayMetrics.widthPixels, svc.resources.displayMetrics.heightPixels)
+            }
+            sleep(1400)
             after = readPageFresh(svc).index
             guard++
         }
         log("手动翻页：$before → $after")
+    }
+
+    private fun clickNextArrow(svc: AutoAccessibilityService): Boolean =
+        clickArrow(svc, "Next slide")
+
+    private fun clickPrevArrow(svc: AutoAccessibilityService): Boolean =
+        clickArrow(svc, "Previous slide")
+
+    private fun clickArrow(svc: AutoAccessibilityService, desc: String): Boolean {
+        val root = svc.rootInActiveWindow ?: return false
+        val screenWidth = svc.resources.displayMetrics.widthPixels
+        val node = findArrowNode(root, desc, screenWidth) ?: return false
+        return runCatching {
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }.getOrDefault(false)
+    }
+
+    private fun findArrowNode(
+        node: AccessibilityNodeInfo?,
+        desc: String,
+        screenWidth: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.contentDescription?.toString() == desc) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.height() > 0 && r.left >= 0 && r.right <= screenWidth) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val found = findArrowNode(node.getChild(i), desc, screenWidth)
+            if (found != null) return found
+        }
+        return null
     }
 
     /** 读页面前先轻点空白处刷新 WebView 无障碍树，再连读两次取后一次。 */

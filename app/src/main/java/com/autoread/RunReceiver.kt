@@ -23,11 +23,16 @@ class RunReceiver : BroadcastReceiver() {
                 Log.i("AutoRead.RunReceiver", "STOP")
                 Runner.stop()
             }
+            ACTION_DUMP -> {
+                Log.i("AutoRead.RunReceiver", "DUMP")
+                DebugDump.dump()
+            }
         }
     }
 
     companion object {
         const val ACTION_RUN = "com.autoread.RUN"
         const val ACTION_STOP = "com.autoread.STOP"
+        const val ACTION_DUMP = "com.autoread.DUMP"
     }
 }

@@ -64,6 +64,7 @@
             <intent-filter>
                 <action android:name="com.autoread.RUN" />
                 <action android:name="com.autoread.STOP" />
+                <action android:name="com.autoread.DUMP" />
             </intent-filter>
         </receiver>
     </application>
