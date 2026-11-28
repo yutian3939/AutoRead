@@ -159,8 +159,8 @@ object Runner {
 
             log("播放发音 ${pcm.size} 采样，长按 ${holdMs}ms @($x,$y)")
             var attempt = 0
-            var advanced = false
-            while (attempt < 3 && running) {
+            var settled = false
+            while (attempt < 3 && running && !settled) {
                 attempt++
                 val cur = readPage(svc)
                 val bx = cur.button?.centerX() ?: x
@@ -171,26 +171,24 @@ object Runner {
                 longPress(svc, bx, by, holdMs)
                 sleep(holdMs + 300)
 
-                when (awaitResult(svc, page.word, page.index, 25000)) {
-                    PressResult.ADVANCED -> {
-                        advanced = true
-                        log("已自动翻页")
-                        break
+                when (val outcome = awaitOutcome(svc, page.word, page.index, 60000)) {
+                    is Outcome.Advanced -> {
+                        log("已自动翻页（≥80）")
+                        settled = true
                     }
-                    PressResult.UNCLEAR -> {
-                        log("提示发音不清晰，重试")
-                        continue
-                    }
-                    PressResult.TIMEOUT -> {
-                        log("超时未翻页（可能 <80），当前=${readPage(svc).texts.take(8)}")
+                    is Outcome.Unclear -> log("发音不清晰，重试")
+                    is Outcome.LowScore -> {
+                        log("得分 ${outcome.score} < 80，手动翻页")
                         turnPage(svc, page)
-                        break
+                        settled = true
                     }
+                    is Outcome.Timeout -> log("60s 内未出现分数，重试")
                 }
             }
-            if (!advanced && attempt >= 3) {
-                log("3 次仍不清晰，手势翻页")
-                turnPage(svc, page)
+            if (!settled) {
+                log("3 次仍未拿到分数，停止（不翻页，避免漏读）")
+                running = false
+                break
             }
             submitted++
             if (maxWords > 0 && submitted >= maxWords) {
@@ -293,25 +291,47 @@ object Runner {
         svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    private enum class PressResult { ADVANCED, UNCLEAR, TIMEOUT }
+    private sealed class Outcome {
+        data object Advanced : Outcome()
+        data object Unclear : Outcome()
+        data class LowScore(val score: Double) : Outcome()
+        data object Timeout : Outcome()
+    }
 
-    private fun awaitResult(
+    private fun awaitOutcome(
         svc: AutoAccessibilityService,
         oldWord: String,
         oldIndex: Int,
         timeoutMs: Long
-    ): PressResult {
+    ): Outcome {
+        var lastLogged = ""
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline && running) {
-            sleep(300)
+            sleep(500)
             val p = readPage(svc)
-            if (p.index != oldIndex) return PressResult.ADVANCED
-            if (p.word != null && p.word != oldWord) return PressResult.ADVANCED
-            if (p.texts.any { it.contains("发音不清晰") || it.contains("请再读一遍") }) {
-                return PressResult.UNCLEAR
+            if (p.index != oldIndex) return Outcome.Advanced
+            if (p.word != null && p.word != oldWord) return Outcome.Advanced
+
+            val sig = p.texts.joinToString("|")
+            if (sig != lastLogged) {
+                lastLogged = sig
+                log("页面: ${p.texts.take(14)}")
             }
+
+            if (p.texts.any { it.contains("发音不清晰") || it.contains("请再读一遍") }) {
+                return Outcome.Unclear
+            }
+            val score = extractScore(p.texts)
+            if (score != null && score < 80) return Outcome.LowScore(score)
         }
-        return PressResult.TIMEOUT
+        return Outcome.Timeout
+    }
+
+    private fun extractScore(texts: List<String>): Double? {
+        for (t in texts) {
+            Regex("(\\d{1,3}(?:\\.\\d+)?)\\s*分").find(t)?.let { return it.groupValues[1].toDoubleOrNull() }
+        }
+        return null
     }
 
     private fun sleep(ms: Long) {
