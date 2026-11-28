@@ -108,13 +108,16 @@ app
 
 ## 构建
 
-```bash
-./gradlew :app:assembleDebug
+工具链放在项目内 `.dev_env/`，不依赖全局安装：
+
+```powershell
+.\.dev_env\build.ps1 --no-daemon :app:assembleDebug
 ```
 
-- JDK 17
-- Android SDK 36
+- JDK 17、Android SDK 36、Gradle 8.13 位于 `.dev_env/`
 - AGP 8.13 / Kotlin 2.4
+
+首次联网构建后，后续可加 `--offline` 离线构建。
 
 > 需要 `debuggable=true`：`am instrument` 提权要求目标包可调试。
 
