@@ -81,6 +81,20 @@ object DialogueRunner {
                 log("无障碍服务未连接")
                 break
             }
+            // 必须停留在学习通页面，且等对方完全回复完、按钮可用后再读页面和按麦
+            var waitedForApp = 0
+            while (running && !isChaoxing(svc) && waitedForApp < 10_000) {
+                sleep(500)
+                waitedForApp += 500
+            }
+            if (!isChaoxing(svc)) {
+                log("当前不在学习通页面，停止（请先切到情景对话页）")
+                break
+            }
+            if (!waitReadyToSpeak(svc, 30_000)) {
+                log("等待对方回复完成超时，停止")
+                break
+            }
             val pageText = readEnglishTexts(svc)
             if (pageText.isEmpty()) {
                 log("页面没有可读的英文内容")
@@ -308,6 +322,78 @@ object DialogueRunner {
         for (i in 0 until node.childCount) {
             collect(node.getChild(i), out, width)
         }
+    }
+
+    private fun isChaoxing(svc: AutoAccessibilityService): Boolean {
+        val pkg = svc.rootInActiveWindow?.packageName?.toString() ?: return false
+        return pkg == "com.chaoxing.mobile"
+    }
+
+    /** 等待「长按说话」可用：页面文本稳定 1.2 秒，且按钮节点 enabled。 */
+    private fun waitReadyToSpeak(svc: AutoAccessibilityService, timeoutMs: Long): Boolean {
+        var lastSig = ""
+        var lastChange = System.currentTimeMillis()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var loggedWaiting = false
+        while (System.currentTimeMillis() < deadline) {
+            val sig = allTexts(svc)
+            val now = System.currentTimeMillis()
+            if (sig != lastSig) {
+                lastSig = sig
+                lastChange = now
+            }
+            val node = findButtonNode(svc, "长按说话")
+            val enabled = node?.isEnabled ?: false
+            if (now - lastChange > 1200 && enabled) {
+                return true
+            }
+            if (!loggedWaiting) {
+                loggedWaiting = true
+                log("等待对方回复完成（按钮可用=$enabled，页面稳定中）…")
+            }
+            sleep(300)
+        }
+        return false
+    }
+
+    private fun allTexts(svc: AutoAccessibilityService): String {
+        val root = svc.rootInActiveWindow ?: return ""
+        val sb = StringBuilder()
+        appendTexts(root, sb)
+        return sb.toString()
+    }
+
+    private fun appendTexts(node: AccessibilityNodeInfo?, sb: StringBuilder) {
+        if (node == null) return
+        node.text?.toString()?.takeIf { it.isNotBlank() }?.let { sb.append(it).append('|') }
+        for (i in 0 until node.childCount) {
+            appendTexts(node.getChild(i), sb)
+        }
+    }
+
+    private fun findButtonNode(svc: AutoAccessibilityService, label: String): AccessibilityNodeInfo? {
+        val root = svc.rootInActiveWindow ?: return null
+        val width = svc.resources.displayMetrics.widthPixels
+        return findButtonNodeIn(root, label, width)
+    }
+
+    private fun findButtonNodeIn(
+        node: AccessibilityNodeInfo?,
+        label: String,
+        screenWidth: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val t = node.text?.toString()
+        if (!t.isNullOrEmpty() && t.trim() == label) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 0 && r.left >= 0 && r.right <= screenWidth) return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findButtonNodeIn(node.getChild(i), label, screenWidth)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun findButton(svc: AutoAccessibilityService, label: String): Rect? {
