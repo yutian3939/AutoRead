@@ -125,6 +125,12 @@ object Runner {
                 break
             }
 
+            if (dryRun) {
+                log("单词=${page.word} 进度=${page.index}/${page.total} 分数=${page.score} 按钮=${page.button?.let { "${it.centerX()},${it.centerY()}" } ?: "兜底"} completed=${page.completed}")
+                sleep(2000)
+                continue
+            }
+
             // 已经有分数：先等 650ms 复查，避免读到上一页残留的分数
             if (page.score != null) {
                 sleep(650)
@@ -145,12 +151,6 @@ object Runner {
                 turnPage(svc, p2.index)
                 submitted++
                 if (limitReached(submitted)) break
-                continue
-            }
-
-            if (dryRun) {
-                log("单词=${page.word} 进度=${page.index}/${page.total} 按钮=${page.button?.let { "${it.centerX()},${it.centerY()}" } ?: "兜底"} completed=${page.completed}")
-                sleep(2000)
                 continue
             }
 
@@ -416,14 +416,24 @@ object Runner {
         val entries = ArrayList<Pair<String, Rect>>()
         collect(root, entries, screenWidth)
 
-        val texts = entries.map { it.first }
-        val progress = texts.firstNotNullOfOrNull { t ->
-            Regex("(\\d{1,3})\\s*/\\s*(\\d{1,3})").find(t)?.let {
+        // 先找到当前页的页码节点，用它的水平中心作为“本页锚点”
+        val progressRegex = Regex("(\\d{1,3})\\s*/\\s*(\\d{1,3})")
+        val progressEntry = entries.firstOrNull { (t, _) -> progressRegex.containsMatchIn(t) }
+        val progress = progressEntry?.let { (t, _) ->
+            progressRegex.find(t)?.let {
                 it.groupValues[1].toInt() to it.groupValues[2].toInt()
             }
         } ?: (0 to 0)
+        val anchorX = progressEntry?.second?.centerX() ?: -1
 
-        val wordCandidates = entries.filter { (t, _) ->
+        // 轮播动画期间，上一页的节点也会短暂落在屏幕内；只保留与页码同列的节点
+        val near = if (anchorX < 0) entries else entries.filter { (_, r) ->
+            kotlin.math.abs(r.centerX() - anchorX) <= 90
+        }
+
+        val texts = near.map { it.first }
+
+        val wordCandidates = near.filter { (t, _) ->
             t.length in 2..40 &&
                 t.matches(Regex("[A-Za-z][A-Za-z'’\\- ]{0,39}")) &&
                 !t.contains("\\d".toRegex()) &&
