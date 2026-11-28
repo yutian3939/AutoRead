@@ -1,21 +1,27 @@
 package com.autoread
 
 import android.Manifest
-import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
+import android.content.res.ColorStateList
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.text.method.ScrollingMovementMethod
-import android.widget.Button
-import android.widget.LinearLayout
+import android.util.TypedValue
 import android.widget.ScrollView
 import android.widget.TextView
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlin.math.sqrt
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,241 +29,260 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 
-class MainActivity : Activity() {
+class MainActivity : AppCompatActivity() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private lateinit var status: TextView
-    private lateinit var logView: TextView
-    private val logBuffer = StringBuilder()
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var adapter: TaskAdapter
+
+    private val refreshTask = object : Runnable {
+        override fun run() {
+            refreshStatus()
+            adapter.refresh()
+            handler.postDelayed(this, 1200)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 96, 48, 48)
+        findViewById<MaterialToolbar>(R.id.toolbar).apply {
+            subtitle = "自动化工具 · ${AppInfo.buildTag(this@MainActivity)}"
         }
 
-        status = TextView(this).apply {
-            textSize = 15f
-            text = "状态：未初始化"
-        }
-        logView = TextView(this).apply {
-            textSize = 12f
-            movementMethod = ScrollingMovementMethod()
-            setTextIsSelectable(true)
-        }
-
-        root.addView(status)
-        root.addView(button("① 请求 Shizuku 权限") { requestShizuku() })
-        root.addView(button("② 提权并启动虚拟麦") { elevateAndStart() })
-        root.addView(button("③ 播放 440Hz 测试音 2s") {
-            MicInjector.playTone(440.0, 2.0)
-            log("测试音已排入队列")
-        })
-        root.addView(button("④ 自检录音 1.5s（RMS）") { selfTest() })
-        root.addView(button("⑤ 自动读单词 · 空跑（只识别不提交）") {
-            Runner.start(this@MainActivity, dryRun = true)
-            log("空跑已启动，请切到学习通跟读页")
-        })
-        root.addView(button("⑥ 自动读单词 · 正式") {
-            Runner.start(this@MainActivity, dryRun = false)
-            log("正式流程已启动，请切到学习通跟读页")
-        })
-        root.addView(button("⑦ 停止") { Runner.stop() })
-        root.addView(button("⑧ 显示悬浮窗（开始/停止 + 日志）") { showOverlay() })
-        root.addView(
-            logView,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+        adapter = TaskAdapter(
+            TaskRegistry.tasks,
+            onToggle = { task ->
+                if (task.isRunning()) {
+                    task.stop()
+                } else {
+                    task.start(this)
+                    toast("已启动：${task.title}\n请切到目标 App 页面")
+                }
+                handler.postDelayed({ refreshStatus(); adapter.refresh() }, 300)
+            },
+            onLog = { task -> showLog(task) }
         )
-
-        setContentView(ScrollView(this).apply { addView(root) })
-        Runner.addLogListener(uiLogListener)
-
-        if (!hasMicPermission()) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+        findViewById<RecyclerView>(R.id.task_list).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            adapter = this@MainActivity.adapter
         }
 
-        if (intent?.getBooleanExtra("autotest", false) == true) {
-            root.post { runAutotest() }
-        }
-        if (intent?.getBooleanExtra("dryrun", false) == true) {
-            root.post { Runner.start(this, dryRun = true) }
-        }
-        if (intent?.getBooleanExtra("overlay", false) == true) {
-            root.post { showOverlay() }
-        }
-        if (intent?.getBooleanExtra("run", false) == true) {
-            val max = intent.getIntExtra("max", 0)
-            root.post { Runner.start(this, dryRun = false, maxWords = max) }
-        }
-
-        refreshStatus()
-        log("app started")
-    }
-
-    private val uiLogListener: (String) -> Unit = { line -> log(line) }
-
-    private fun showOverlay() {
-        log("showOverlay canDraw=${android.provider.Settings.canDrawOverlays(this)}")
-        try {
-            startForegroundService(android.content.Intent(this, OverlayService::class.java))
-            log("startForegroundService ok")
-        } catch (e: Exception) {
-            log("startForegroundService 失败: $e")
-        }
-        if (!android.provider.Settings.canDrawOverlays(this)) {
-            runCatching {
-                startActivity(
-                    android.content.Intent(
-                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        android.net.Uri.parse("package:$packageName")
-                    )
-                )
+        findViewById<MaterialButton>(R.id.btn_shizuku).setOnClickListener {
+            if (Elevation.shizukuPermitted()) {
+                toast("Shizuku 权限已授予")
+            } else if (Elevation.shizukuAlive()) {
+                runCatching { Shizuku.requestPermission(0) }
+                toast("请在弹窗中允许 Shizuku 权限")
+            } else {
+                toast("Shizuku 未运行，请先启动 Shizuku")
             }
         }
+
+        findViewById<MaterialButton>(R.id.btn_a11y).setOnClickListener {
+            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                .onFailure { toast("无法打开无障碍设置") }
+        }
+
+        findViewById<MaterialButton>(R.id.btn_overlay_perm).setOnClickListener {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            }.onFailure { toast("无法打开悬浮窗设置") }
+        }
+
+        findViewById<MaterialButton>(R.id.btn_test_mic).apply {
+            text = if (MicInjector.isDeployed) "停止" else "自检"
+            setOnClickListener {
+                if (MicInjector.isDeployed) {
+                    MicInjector.stop()
+                    toast("虚拟麦克风已停止")
+                    refreshStatus()
+                } else {
+                    selfTestMic()
+                }
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.btn_overlay).setOnClickListener {
+            if (!Settings.canDrawOverlays(this)) {
+                toast("请先授予悬浮窗权限")
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+                return@setOnClickListener
+            }
+            startForegroundService(Intent(this, OverlayService::class.java))
+            toast("悬浮窗已启动")
+        }
+
+        findViewById<MaterialButton>(R.id.btn_refresh).setOnClickListener {
+            refreshStatus()
+            adapter.refresh()
+            toast("已重新检测")
+        }
+
+        findViewById<TextView>(R.id.text_build).text =
+            "AutoRead · ${AppInfo.buildTag(this)}"
+
+        requestBasicPermissions()
+        handleIntent(intent)
+        handler.post(refreshTask)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra("run", false)) {
+            ChaoxingWordTask.start(this)
+            toast("已启动学习通单词跟读")
+        }
+        if (intent.getBooleanExtra("overlay", false)) {
+            runCatching { startForegroundService(Intent(this, OverlayService::class.java)) }
+        }
+    }
+
+    private fun requestBasicPermissions() {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, needed.toTypedArray(), 100)
+        }
+    }
+
+    private fun refreshStatus() {
+        setDot(
+            R.id.dot_shizuku,
+            when {
+                Elevation.shizukuPermitted() -> Status.OK
+                Elevation.shizukuAlive() -> Status.WARN
+                else -> Status.ERROR
+            }
+        )
+        findViewById<TextView>(R.id.text_shizuku).text = when {
+            Elevation.shizukuPermitted() -> "已授权"
+            Elevation.shizukuAlive() -> "未授权"
+            else -> "未运行"
+        }
+        findViewById<MaterialButton>(R.id.btn_shizuku).apply {
+            if (Elevation.shizukuPermitted()) {
+                visibility = android.view.View.GONE
+            } else {
+                visibility = android.view.View.VISIBLE
+                text = if (Elevation.shizukuAlive()) "授权" else "启动"
+            }
+        }
+
+        val a11y = AutoAccessibilityService.instance != null
+        setDot(R.id.dot_a11y, if (a11y) Status.OK else Status.ERROR)
+        findViewById<TextView>(R.id.text_a11y).text = if (a11y) "已连接" else "未开启"
+
+        val overlay = Settings.canDrawOverlays(this)
+        setDot(R.id.dot_overlay, if (overlay) Status.OK else Status.ERROR)
+        findViewById<TextView>(R.id.text_overlay).text = if (overlay) "已授权" else "未授权"
+
+        val mic = MicInjector.isDeployed
+        setDot(R.id.dot_mic, if (mic) Status.OK else Status.WARN)
+        findViewById<TextView>(R.id.text_mic).text = if (mic) "已启动" else "未启动"
+    }
+
+    private enum class Status { OK, WARN, ERROR }
+
+    private fun setDot(viewId: Int, status: Status) {
+        val color = when (status) {
+            Status.OK -> ContextCompat.getColor(this, R.color.ok_green)
+            Status.WARN -> ContextCompat.getColor(this, R.color.warn_amber)
+            Status.ERROR -> ContextCompat.getColor(this, R.color.err_red)
+        }
+        findViewById<android.view.View>(viewId).backgroundTintList =
+            ColorStateList.valueOf(color)
+    }
+
+    private fun showLog(task: AutomationTask) {
+        val textView = TextView(this).apply {
+            setPadding(48, 32, 48, 32)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = android.graphics.Typeface.MONOSPACE
+            movementMethod = ScrollingMovementMethod()
+            text = "等待日志…"
+        }
+        val scroll = ScrollView(this).apply {
+            addView(textView)
+            layoutParams = android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.density * 340).toInt()
+            )
+        }
+        val buffer = StringBuilder()
+        task.recentLogs().forEach { buffer.append(it).append('\n') }
+        if (buffer.isNotEmpty()) textView.text = buffer
+        val listener: (String) -> Unit = { line ->
+            runOnUiThread {
+                buffer.append(line).append('\n')
+                if (buffer.length > 20000) buffer.delete(0, buffer.length - 20000)
+                textView.text = buffer
+            }
+        }
+        task.addLogListener(listener)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(task.title)
+            .setView(scroll)
+            .setPositiveButton("关闭", null)
+            .setOnDismissListener { task.removeLogListener(listener) }
+            .show()
+    }
+
+    private fun selfTestMic() {
+        scope.launch {
+            toast("正在准备虚拟麦克风…")
+            val ok = Elevation.elevate(this@MainActivity, scope)
+            if (!ok) {
+                toast("提权失败，请检查 Shizuku")
+                return@launch
+            }
+            val result = MicInjector.start(this@MainActivity)
+            if (result.isFailure) {
+                toast("虚拟麦启动失败：${result.exceptionOrNull()?.message}")
+                return@launch
+            }
+            MicInjector.playTone(440.0, 1.5)
+            delay(1800)
+            MicInjector.stop()
+            refreshStatus()
+            toast("自检完成：已播放 1.5 秒测试音")
+        }
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     override fun onDestroy() {
-        Runner.removeLogListener(uiLogListener)
+        handler.removeCallbacks(refreshTask)
         super.onDestroy()
-    }
-
-    private fun button(text: String, action: () -> Unit): Button =
-        Button(this).apply {
-            this.text = text
-            setOnClickListener { action() }
-        }
-
-    private fun refreshStatus() {
-        val shizuku = when {
-            !Elevation.shizukuAlive() -> "Shizuku 未运行"
-            Elevation.shizukuPermitted() -> "Shizuku 已授权"
-            else -> "Shizuku 未授权"
-        }
-        val a11y = if (AutoAccessibilityService.instance != null) "无障碍已连接" else "无障碍未连接"
-        status.text = "状态：$shizuku ｜ $a11y ｜ 提权=${Elevation.isElevated} ｜ 虚拟麦=${MicInjector.isDeployed} ｜ ${AppInfo.buildTag(this)}"
-    }
-
-    private fun requestShizuku() {
-        if (!Elevation.shizukuAlive()) {
-            log("Shizuku 未运行，请先启动 Shizuku")
-            return
-        }
-        if (Elevation.shizukuPermitted()) {
-            log("Shizuku 权限已授予")
-            return
-        }
-        runCatching { Shizuku.requestPermission(0) }
-            .onSuccess { log("已请求 Shizuku 权限，请在弹窗中允许") }
-            .onFailure { log("请求 Shizuku 权限失败: $it") }
-    }
-
-    private fun elevateAndStart() {
-        scope.launch {
-            status.text = "状态：正在提权…"
-            log("开始 Shizuku 提权")
-            val elevated = Elevation.elevate(this@MainActivity, scope)
-            if (!elevated) {
-                status.text = "状态：提权失败"
-                log("提权失败：检查 Shizuku 是否运行、是否已授权")
-                return@launch
-            }
-            log("提权成功（已 adopt shell 权限）")
-            val result = MicInjector.start(this@MainActivity)
-            if (result.isSuccess) {
-                status.text = "状态：虚拟麦已启动"
-                log("虚拟麦已部署：48kHz / 16bit / mono")
-            } else {
-                status.text = "状态：虚拟麦启动失败"
-                log("虚拟麦启动失败: ${result.exceptionOrNull()?.message}")
-            }
-            refreshStatus()
-        }
-    }
-
-    private fun selfTest() {
-        if (!hasMicPermission()) {
-            log("缺少录音权限")
-            return
-        }
-        Thread({
-            val minBuf = AudioRecord.getMinBufferSize(
-                MicInjector.SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            val record = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                MicInjector.SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf, 19200)
-            )
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                runOnUiThread { log("AudioRecord 初始化失败") }
-                return@Thread
-            }
-            record.startRecording()
-            val buf = ShortArray(4800)
-            var total = 0
-            var sumSquares = 0.0
-            val deadline = System.currentTimeMillis() + 1500
-            while (System.currentTimeMillis() < deadline) {
-                val n = record.read(buf, 0, buf.size)
-                if (n > 0) {
-                    for (i in 0 until n) {
-                        val v = buf[i].toDouble()
-                        sumSquares += v * v
-                    }
-                    total += n
-                }
-            }
-            record.stop()
-            record.release()
-            val rms = if (total > 0) sqrt(sumSquares / total) else 0.0
-            runOnUiThread { log("自检录音 RMS=%.0f (samples=%d)".format(rms, total)) }
-        }, "self-test").start()
-    }
-
-    private fun runAutotest() {
-        scope.launch {
-            log("autotest: begin")
-            if (!Elevation.shizukuPermitted()) {
-                runCatching { Shizuku.requestPermission(0) }
-                log("autotest: 等待 Shizuku 授权…")
-                delay(3000)
-            }
-            val elevated = Elevation.elevate(this@MainActivity, scope)
-            log("autotest: elevate=$elevated")
-            if (!elevated) return@launch
-            val started = MicInjector.start(this@MainActivity)
-            log("autotest: mic=${started.isSuccess} ${started.exceptionOrNull()?.message ?: ""}")
-            delay(500)
-            MicInjector.playTone(440.0, 5.0)
-            log("autotest: tone playing")
-            delay(500)
-            selfTest()
-            delay(2000)
-            MicInjector.stop()
-            log("autotest: done")
-            refreshStatus()
-        }
-    }
-
-    private fun hasMicPermission(): Boolean =
-        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-
-    private fun log(message: String) {
-        val line = "[${timeFormat.format(Date())}] $message"
-        android.util.Log.i("AutoRead", line)
-        runOnUiThread {
-            logBuffer.append(line).append('\n')
-            if (logBuffer.length > 20000) {
-                logBuffer.delete(0, logBuffer.length - 20000)
-            }
-            logView.text = logBuffer
-        }
     }
 }

@@ -34,6 +34,9 @@ object Runner {
     private var thread: Thread? = null
 
     private val logListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+    private val recentLogs = java.util.ArrayDeque<String>()
+
+    fun recentLogLines(): List<String> = synchronized(recentLogs) { recentLogs.toList() }
 
     fun addLogListener(listener: (String) -> Unit) {
         logListeners.add(listener)
@@ -588,6 +591,10 @@ object Runner {
 
     private fun log(msg: String) {
         Log.i(TAG, msg)
+        synchronized(recentLogs) {
+            recentLogs.addLast(msg)
+            while (recentLogs.size > 300) recentLogs.removeFirst()
+        }
         logListeners.forEach { runCatching { it(msg) } }
     }
 
