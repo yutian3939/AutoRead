@@ -58,22 +58,22 @@ class MainActivity : Activity() {
         })
         root.addView(button("④ 自检录音 1.5s（RMS）") { selfTest() })
         root.addView(button("⑤ 自动读单词 · 空跑（只识别不提交）") {
-            Runner.logger = { log(it) }
             Runner.start(this@MainActivity, dryRun = true)
             log("空跑已启动，请切到学习通跟读页")
         })
         root.addView(button("⑥ 自动读单词 · 正式") {
-            Runner.logger = { log(it) }
             Runner.start(this@MainActivity, dryRun = false)
             log("正式流程已启动，请切到学习通跟读页")
         })
         root.addView(button("⑦ 停止") { Runner.stop() })
+        root.addView(button("⑧ 显示悬浮窗（开始/停止 + 日志）") { showOverlay() })
         root.addView(
             logView,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         )
 
         setContentView(ScrollView(this).apply { addView(root) })
+        Runner.addLogListener(uiLogListener)
 
         if (!hasMicPermission()) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
@@ -83,21 +83,45 @@ class MainActivity : Activity() {
             root.post { runAutotest() }
         }
         if (intent?.getBooleanExtra("dryrun", false) == true) {
-            root.post {
-                Runner.logger = { log(it) }
-                Runner.start(this, dryRun = true)
-            }
+            root.post { Runner.start(this, dryRun = true) }
+        }
+        if (intent?.getBooleanExtra("overlay", false) == true) {
+            root.post { showOverlay() }
         }
         if (intent?.getBooleanExtra("run", false) == true) {
             val max = intent.getIntExtra("max", 0)
-            root.post {
-                Runner.logger = { log(it) }
-                Runner.start(this, dryRun = false, maxWords = max)
-            }
+            root.post { Runner.start(this, dryRun = false, maxWords = max) }
         }
 
         refreshStatus()
         log("app started")
+    }
+
+    private val uiLogListener: (String) -> Unit = { line -> log(line) }
+
+    private fun showOverlay() {
+        log("showOverlay canDraw=${android.provider.Settings.canDrawOverlays(this)}")
+        try {
+            startForegroundService(android.content.Intent(this, OverlayService::class.java))
+            log("startForegroundService ok")
+        } catch (e: Exception) {
+            log("startForegroundService 失败: $e")
+        }
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            runCatching {
+                startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:$packageName")
+                    )
+                )
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        Runner.removeLogListener(uiLogListener)
+        super.onDestroy()
     }
 
     private fun button(text: String, action: () -> Unit): Button =

@@ -33,8 +33,15 @@ object Runner {
 
     private var thread: Thread? = null
 
-    @Volatile
-    var logger: ((String) -> Unit)? = null
+    private val logListeners = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
+
+    fun addLogListener(listener: (String) -> Unit) {
+        logListeners.add(listener)
+    }
+
+    fun removeLogListener(listener: (String) -> Unit) {
+        logListeners.remove(listener)
+    }
 
     fun isRunning(): Boolean = running
 
@@ -481,7 +488,7 @@ object Runner {
 
     private fun log(msg: String) {
         Log.i(TAG, msg)
-        logger?.invoke(msg)
+        logListeners.forEach { runCatching { it(msg) } }
     }
 
     private val CJK = "的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种开美总从无情己面最女但现前些所同日手又行意动方期它头经长儿回位分爱老因很给名法间斯知世什两次使身者被高已亲其进此话常与活正感".toSet()
