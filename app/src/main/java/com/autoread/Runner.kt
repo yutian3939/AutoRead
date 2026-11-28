@@ -247,22 +247,26 @@ object Runner {
                 return true
             }
             is Outcome.HighScore -> {
-                log("得分 ${outcome.score} ≥80，等待学习通翻页…")
-                if (waitAdvance(svc, page.index, 10000)) {
+                val willAdvance = page.texts.any { it.contains("即将进入下一题") }
+                val waitMs = if (willAdvance) 20000L else 8000L
+                log("得分 ${outcome.score} ≥80，等待学习通翻页（${waitMs}ms）…")
+                if (waitAdvance(svc, page.index, waitMs)) {
                     log("已自动翻页")
-                } else {
-                    val now = readPage(svc)
-                    if (now.completed) {
-                        log("检测到「你已完成全部练习」，停止（不自动提交）")
-                        return true
-                    }
-                    if (now.index != page.index) {
-                        log("复查发现学习通已翻页（${page.index}→${now.index}），不再手动翻")
-                        return true
-                    }
-                    log("学习通未自动翻页，手动翻页")
-                    turnPage(svc, page.index)
+                    return true
                 }
+                // 最终复查：无障碍树可能比画面滞后，不能再自相矛盾
+                sleep(800)
+                val now = readPage(svc)
+                if (now.completed) {
+                    log("检测到「你已完成全部练习」，停止（不自动提交）")
+                    return true
+                }
+                if (now.index != page.index) {
+                    log("复查发现已自动翻页（${page.index}→${now.index}）")
+                    return true
+                }
+                log("复查仍未翻页，手动翻页")
+                turnPage(svc, page.index)
                 return true
             }
             is Outcome.Unclear -> {
@@ -335,7 +339,7 @@ object Runner {
     private fun waitAdvance(svc: AutoAccessibilityService, oldIndex: Int, timeoutMs: Long): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline && running) {
-            sleep(400)
+            sleep(250)
             val p = readPage(svc)
             if (p.index != oldIndex) {
                 log("检测到自动翻页：$oldIndex → ${p.index}")
