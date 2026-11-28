@@ -248,24 +248,13 @@ object Runner {
             }
             is Outcome.HighScore -> {
                 val willAdvance = page.texts.any { it.contains("即将进入下一题") }
-                val waitMs = if (willAdvance) 20000L else 8000L
+                val waitMs = if (willAdvance) 20000L else 15000L
                 log("得分 ${outcome.score} ≥80，等待学习通翻页（${waitMs}ms）…")
                 if (waitAdvance(svc, page.index, waitMs)) {
                     log("已自动翻页")
                     return true
                 }
-                // 最终复查：无障碍树可能比画面滞后，不能再自相矛盾
-                sleep(800)
-                val now = readPage(svc)
-                if (now.completed) {
-                    log("检测到「你已完成全部练习」，停止（不自动提交）")
-                    return true
-                }
-                if (now.index != page.index) {
-                    log("复查发现已自动翻页（${page.index}→${now.index}）")
-                    return true
-                }
-                log("复查仍未翻页，手动翻页")
+                // 是否手动翻页、是否已经自己翻页，统一交给 turnPage 判断并只打印一条结论
                 turnPage(svc, page.index)
                 return true
             }
@@ -437,7 +426,11 @@ object Runner {
         val second = readPage(svc)
         val beforePage = if (second.index != 0) second else first
         if (expectedIndex > 0 && beforePage.index != expectedIndex) {
-            log("页面已变化（$expectedIndex→${beforePage.index}），跳过手动翻页")
+            log("学习通已自动翻页（$expectedIndex→${beforePage.index}），不手动翻")
+            return
+        }
+        if (beforePage.completed) {
+            log("检测到「你已完成全部练习」，停止（不自动提交）")
             return
         }
         val before = beforePage.index
