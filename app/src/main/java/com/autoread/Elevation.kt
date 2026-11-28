@@ -21,7 +21,8 @@ object Elevation {
 
     private val REQUIRED_PERMISSIONS = listOf(
         "android.permission.MODIFY_AUDIO_ROUTING",
-        "android.permission.CAPTURE_AUDIO_OUTPUT"
+        "android.permission.CAPTURE_AUDIO_OUTPUT",
+        "android.permission.WRITE_SECURE_SETTINGS"
     )
 
     @Volatile

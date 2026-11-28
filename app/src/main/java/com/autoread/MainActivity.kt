@@ -57,6 +57,17 @@ class MainActivity : Activity() {
             log("测试音已排入队列")
         })
         root.addView(button("④ 自检录音 1.5s（RMS）") { selfTest() })
+        root.addView(button("⑤ 自动读单词 · 空跑（只识别不提交）") {
+            Runner.logger = { log(it) }
+            Runner.start(this@MainActivity, dryRun = true)
+            log("空跑已启动，请切到学习通跟读页")
+        })
+        root.addView(button("⑥ 自动读单词 · 正式") {
+            Runner.logger = { log(it) }
+            Runner.start(this@MainActivity, dryRun = false)
+            log("正式流程已启动，请切到学习通跟读页")
+        })
+        root.addView(button("⑦ 停止") { Runner.stop() })
         root.addView(
             logView,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
@@ -70,6 +81,19 @@ class MainActivity : Activity() {
 
         if (intent?.getBooleanExtra("autotest", false) == true) {
             root.post { runAutotest() }
+        }
+        if (intent?.getBooleanExtra("dryrun", false) == true) {
+            root.post {
+                Runner.logger = { log(it) }
+                Runner.start(this, dryRun = true)
+            }
+        }
+        if (intent?.getBooleanExtra("run", false) == true) {
+            val max = intent.getIntExtra("max", 0)
+            root.post {
+                Runner.logger = { log(it) }
+                Runner.start(this, dryRun = false, maxWords = max)
+            }
         }
 
         refreshStatus()
@@ -187,11 +211,11 @@ class MainActivity : Activity() {
             val started = MicInjector.start(this@MainActivity)
             log("autotest: mic=${started.isSuccess} ${started.exceptionOrNull()?.message ?: ""}")
             delay(500)
-            MicInjector.playTone(440.0, 2.0)
+            MicInjector.playTone(440.0, 5.0)
             log("autotest: tone playing")
-            delay(2500)
+            delay(500)
             selfTest()
-            delay(2500)
+            delay(2000)
             MicInjector.stop()
             log("autotest: done")
             refreshStatus()
@@ -204,10 +228,12 @@ class MainActivity : Activity() {
     private fun log(message: String) {
         val line = "[${timeFormat.format(Date())}] $message"
         android.util.Log.i("AutoRead", line)
-        logBuffer.append(line).append('\n')
-        if (logBuffer.length > 20000) {
-            logBuffer.delete(0, logBuffer.length - 20000)
+        runOnUiThread {
+            logBuffer.append(line).append('\n')
+            if (logBuffer.length > 20000) {
+                logBuffer.delete(0, logBuffer.length - 20000)
+            }
+            logView.text = logBuffer
         }
-        logView.text = logBuffer
     }
 }

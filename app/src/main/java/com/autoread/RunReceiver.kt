@@ -1,0 +1,33 @@
+package com.autoread
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+
+/**
+ * 通过 adb / 其它 App 触发运行：
+ *   adb shell am broadcast -a com.autoread.RUN --ez dry false --ei max 3
+ *   adb shell am broadcast -a com.autoread.STOP
+ */
+class RunReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            ACTION_RUN -> {
+                val dry = intent.getBooleanExtra("dry", false)
+                val max = intent.getIntExtra("max", 0)
+                Log.i("AutoRead.RunReceiver", "RUN dry=$dry max=$max")
+                Runner.start(context.applicationContext, dry, max)
+            }
+            ACTION_STOP -> {
+                Log.i("AutoRead.RunReceiver", "STOP")
+                Runner.stop()
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_RUN = "com.autoread.RUN"
+        const val ACTION_STOP = "com.autoread.STOP"
+    }
+}
