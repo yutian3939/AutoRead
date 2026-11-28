@@ -45,6 +45,13 @@ object MicInjector {
     fun start(context: Context): Result<Unit> = runCatching {
         if (isDeployed) return@runCatching
         check(Elevation.isElevated) { "尚未提权，先执行 Shizuku 提权" }
+        val routing = context.checkSelfPermission("android.permission.MODIFY_AUDIO_ROUTING")
+        val capture = context.checkSelfPermission("android.permission.CAPTURE_AUDIO_OUTPUT")
+        if (routing != android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            capture != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            error("提权未生效（MODIFY_AUDIO_ROUTING=$routing, CAPTURE_AUDIO_OUTPUT=$capture），请确认 Shizuku 正常")
+        }
 
         val format = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)

@@ -55,7 +55,9 @@ object Elevation {
             )
             provider.awaitContext()
             isElevated = true
-            Log.i(TAG, "shell identity adopted")
+            val routing = context.checkSelfPermission("android.permission.MODIFY_AUDIO_ROUTING")
+            val capture = context.checkSelfPermission("android.permission.CAPTURE_AUDIO_OUTPUT")
+            Log.i(TAG, "shell identity adopted: MODIFY_AUDIO_ROUTING=$routing, CAPTURE_AUDIO_OUTPUT=$capture")
             true
         }.getOrElse {
             Log.e(TAG, "elevation failed", it)
