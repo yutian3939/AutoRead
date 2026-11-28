@@ -105,6 +105,7 @@ object Runner {
         log("启动（${if (dryRun) "空跑" else "正式"}模式）。请把学习通跟读页切到前台。")
 
         var submitted = 0
+        var continuedLogged = false
         var lastWordSeen: String? = null
 
         if (!dryRun) {
@@ -134,19 +135,20 @@ object Runner {
             }
 
             if (page.completed) {
-                log("检测到「你已完成全部练习」")
-                if (dryRun) {
+                if (!reviewAfterComplete) {
+                    log("检测到「你已完成全部练习」")
+                    if (!dryRun && autoSubmit) {
+                        submitCompletion(svc)
+                    } else {
+                        log("停止（不自动提交）")
+                    }
                     break
                 }
-                if (reviewAfterComplete) {
-                    reviewLowWords(ctx, svc)
+                // 开启「完成后继续读」：忽略完成横幅，继续往后读
+                if (!continuedLogged) {
+                    continuedLogged = true
+                    log("检测到「你已完成全部练习」，继续往后读…")
                 }
-                if (autoSubmit) {
-                    submitCompletion(svc)
-                } else {
-                    log("停止（不自动提交）")
-                }
-                break
             }
 
             if (dryRun) {
@@ -172,6 +174,10 @@ object Runner {
                     turnPage(svc, p2.index)
                     submitted++
                     if (limitReached(submitted)) break
+                    if (p2.index >= p2.total) {
+                        log("已到最后一词，结束")
+                        break
+                    }
                     continue
                 }
                 log("第 ${p2.index}/${p2.total} 词 ${p2.word} 已有 $score 分 < ${threshold.toInt()}，重读")
@@ -195,9 +201,14 @@ object Runner {
                 if (remain > 0) sleep(remain)
                 log("新词准备：TTS ${fetchMs}ms，示范等待 ${remain.coerceAtLeast(0)}ms")
             }
+            val wasLastWord = page.index >= page.total
             if (readWord(ctx, svc, page, pcm)) {
                 submitted++
                 if (limitReached(submitted)) break
+                if (wasLastWord) {
+                    log("已到最后一词，结束")
+                    break
+                }
             } else {
                 log("连续 3 次没读上，停止（不翻页，避免漏读）")
                 break
@@ -259,8 +270,13 @@ object Runner {
         repeat(3) { i ->
             if (!running) return false
             val cur = readPage(svc)
-            // 回读模式下页面始终带着「已完成」横幅，不能据此提前返回
-            if (cur.completed && expectAdvance) return true
+            // 页面已经翻到别的词了：结束当前词的重复朗读
+            if (cur.index != page.index) {
+                log("页面已切换到第 ${cur.index} 词，结束当前词")
+                return true
+            }
+            // 开启「完成后继续读」时，页面带着「已完成」横幅也要照常朗读
+            if (cur.completed && expectAdvance && !reviewAfterComplete) return true
             if (cur.score != null && cur.score >= threshold) return true
 
             val width = svc.resources.displayMetrics.widthPixels
@@ -474,7 +490,7 @@ object Runner {
             sleep(400)
             val p = readPage(svc)
             if (p.index != page.index) return Outcome.Advanced
-            if (p.completed) return Outcome.Advanced
+            if (p.completed && !reviewAfterComplete) return Outcome.Advanced
             val sig = p.texts.joinToString("|")
             if (sig != beforeSig) changed = true
             if (p.texts.any { it.contains("发音不清晰") || it.contains("请再读一遍") }) {
@@ -641,7 +657,7 @@ object Runner {
             log("学习通已自动翻页（$expectedIndex→${beforePage.index}），不手动翻")
             return
         }
-        if (beforePage.completed) {
+        if (beforePage.completed && !reviewAfterComplete) {
             log("检测到「你已完成全部练习」，停止（不自动提交）")
             return
         }

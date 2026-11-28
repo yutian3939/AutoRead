@@ -111,14 +111,14 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="完成后回读低分词"
+                            android:text="完成后继续往后读"
                             android:textAppearance="?attr/textAppearanceTitleMedium" />
 
                         <TextView
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="全部读完后，若还有低于阈值的词，会返回重新朗读；关闭则检测到完成就停止"
+                            android:text="开启后检测到「已完成」也不停止，从当前页继续往后处理到最后一页；关闭则检测到完成就停止（可配合自动提交）"
                             android:textAppearance="?attr/textAppearanceBodySmall"
                             android:textColor="?attr/colorOnSurfaceVariant" />
                     </LinearLayout>
