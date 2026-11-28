@@ -135,17 +135,6 @@ object Runner {
                 continue
             }
 
-            // 已提交但还没出分（上次运行遗留）
-            if (page.registered) {
-                log("第 ${page.index} 词 ${page.word} 已提交（第${page.attempt}遍），等分数…")
-                val outcome = waitScore(svc, page, 15_000)
-                if (handleOutcome(svc, page, outcome)) {
-                    submitted++
-                    if (limitReached(submitted)) break
-                }
-                continue
-            }
-
             if (dryRun) {
                 log("单词=${page.word} 进度=${page.index}/${page.total} 按钮=${page.button?.let { "${it.centerX()},${it.centerY()}" } ?: "兜底"} completed=${page.completed}")
                 sleep(2000)
@@ -222,25 +211,25 @@ object Runner {
             val bx = cur.button?.centerX() ?: (width / 2)
             val by = cur.button?.centerY() ?: (height * 94 / 100)
 
+            val beforeSig = cur.texts.joinToString("|")
             log("第 ${i + 1} 次尝试 ${cur.word}：长按 ${holdMs}ms @($bx,$by)")
             MicInjector.playPcm(pcm)
             sleep(60)
             longPress(svc, bx, by, holdMs)
             sleep(holdMs + 200)
 
-            val outcome = awaitRegistration(svc, word, page.index, 4000)
-            if (outcome is Outcome.Advanced) {
-                log("已自动翻页（≥80）")
-                return true
+            when (val outcome = waitScore(svc, page, beforeSig, 12_000)) {
+                is Outcome.Advanced -> {
+                    log("已自动翻页（≥80）")
+                    return true
+                }
+                is Outcome.LowScore, is Outcome.HighScore -> {
+                    if (handleOutcome(svc, page, outcome)) return true
+                }
+                is Outcome.Unclear -> log("发音不清晰，重试")
+                is Outcome.NotRegistered -> log("录音未登记，立即重试")
+                is Outcome.Timeout -> log("12 秒内未出分，重试")
             }
-            if (outcome is Outcome.NotRegistered) {
-                log("录音未登记，立即重试")
-                return@repeat
-            }
-
-            val score = waitScore(svc, page, 20_000)
-            if (handleOutcome(svc, page, score)) return true
-            if (score is Outcome.NotRegistered) return@repeat
         }
         return false
     }
@@ -312,15 +301,22 @@ object Runner {
         return Outcome.NotRegistered
     }
 
-    private fun waitScore(svc: AutoAccessibilityService, page: Page, timeoutMs: Long): Outcome {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        var sawAttempt = false
+    private fun waitScore(
+        svc: AutoAccessibilityService,
+        page: Page,
+        beforeSig: String,
+        timeoutMs: Long
+    ): Outcome {
+        val start = System.currentTimeMillis()
+        val deadline = start + timeoutMs
+        var changed = false
         while (System.currentTimeMillis() < deadline && running) {
             sleep(400)
             val p = readPage(svc)
             if (p.index != page.index) return Outcome.Advanced
             if (p.completed) return Outcome.Advanced
-            if (p.attempt != null) sawAttempt = true
+            val sig = p.texts.joinToString("|")
+            if (sig != beforeSig) changed = true
             if (p.texts.any { it.contains("发音不清晰") || it.contains("请再读一遍") }) {
                 return Outcome.Unclear
             }
@@ -328,8 +324,12 @@ object Runner {
             if (s != null) {
                 return if (s >= HIGH_SCORE) Outcome.HighScore(s) else Outcome.LowScore(s)
             }
+            // 按下后 4 秒页面毫无变化 → 录音没登记，立即重试
+            if (!changed && System.currentTimeMillis() - start > 4000) {
+                return Outcome.NotRegistered
+            }
         }
-        return if (sawAttempt) Outcome.Timeout else Outcome.NotRegistered
+        return Outcome.Timeout
     }
 
     private fun waitAdvance(svc: AutoAccessibilityService, oldIndex: Int, timeoutMs: Long): Boolean {
