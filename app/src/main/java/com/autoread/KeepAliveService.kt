@@ -22,7 +22,7 @@ class KeepAliveService : Service() {
             )
         }
         val notification: Notification = Notification.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("AutoRead")
             .setContentText("自动读单词运行中")
             .setOngoing(true)
