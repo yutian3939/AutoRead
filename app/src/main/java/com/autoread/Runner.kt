@@ -89,6 +89,7 @@ object Runner {
         log("启动（${if (dryRun) "空跑" else "正式"}模式）。请把学习通跟读页切到前台。")
 
         var submitted = 0
+        var lastWordSeen: String? = null
 
         if (!dryRun) {
             if (!ensureEngine(ctx)) return
@@ -141,8 +142,24 @@ object Runner {
                 continue
             }
 
-            // 未读 → 朗读
-            if (readWord(ctx, svc, page)) {
+            // 未读 → 朗读：先取发音（网络/缓存），同时把等待示范读音的时间重叠进去
+            val word = page.word!!
+            val t0 = System.currentTimeMillis()
+            val pcm = Pronouncer.pcm(ctx, word)
+            val fetchMs = System.currentTimeMillis() - t0
+            if (pcm == null) {
+                log("发音获取失败：$word")
+                sleep(800)
+                continue
+            }
+            val newWord = word != lastWordSeen
+            lastWordSeen = word
+            if (newWord) {
+                val remain = 1500L - fetchMs
+                if (remain > 0) sleep(remain)
+                log("新词准备：TTS ${fetchMs}ms，示范等待 ${remain.coerceAtLeast(0)}ms")
+            }
+            if (readWord(ctx, svc, page, pcm)) {
                 submitted++
                 if (limitReached(submitted)) break
             } else {
@@ -192,12 +209,13 @@ object Runner {
 
     // ---------------------------------------------------------------- read
 
-    private fun readWord(ctx: Context, svc: AutoAccessibilityService, page: Page): Boolean {
+    private fun readWord(
+        ctx: Context,
+        svc: AutoAccessibilityService,
+        page: Page,
+        pcm: ShortArray
+    ): Boolean {
         val word = page.word ?: return false
-        val pcm = Pronouncer.pcm(ctx, word) ?: run {
-            log("发音获取失败：$word")
-            return false
-        }
 
         val holdMs = ((pcm.size * 1000L) / MicInjector.SAMPLE_RATE + 1000L).coerceIn(3000L, 6000L)
 
@@ -328,9 +346,16 @@ object Runner {
     private fun waitAdvance(svc: AutoAccessibilityService, oldIndex: Int, timeoutMs: Long): Boolean {
         val start = System.currentTimeMillis()
         val deadline = start + timeoutMs
+        var lastNudge = 0L
         while (System.currentTimeMillis() < deadline && running) {
-            // 50ms 快轮询，只解析页码，不做完整读屏
+            // 50ms 快轮询，只解析页码；WebView 无障碍树不会自己刷新，
+            // 所以每 300ms 在空白处轻点一下促使它更新
             sleep(50)
+            val now = System.currentTimeMillis()
+            if (now - lastNudge > 300) {
+                nudgeRefresh(svc)
+                lastNudge = now
+            }
             val idx = readProgressIndex(svc)
             if (idx > 0 && idx != oldIndex) {
                 // 二次确认，避免动画/隐藏节点造成的假页码
