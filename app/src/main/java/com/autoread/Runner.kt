@@ -326,23 +326,44 @@ object Runner {
     }
 
     private fun waitAdvance(svc: AutoAccessibilityService, oldIndex: Int, timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val start = System.currentTimeMillis()
+        val deadline = start + timeoutMs
         while (System.currentTimeMillis() < deadline && running) {
-            sleep(250)
-            val p = readPage(svc)
-            if (p.index != oldIndex) {
-                log("检测到自动翻页：$oldIndex → ${p.index}")
-                return true
+            // 50ms 快轮询，只解析页码，不做完整读屏
+            sleep(50)
+            val idx = readProgressIndex(svc)
+            if (idx > 0 && idx != oldIndex) {
+                // 二次确认，避免动画/隐藏节点造成的假页码
+                sleep(60)
+                val again = readProgressIndex(svc)
+                if (again == idx) {
+                    log("检测到自动翻页：$oldIndex → $idx（${System.currentTimeMillis() - start}ms）")
+                    return true
+                }
             }
         }
-        // 无障碍树可能滞后：超时后再等一小会儿复查一次
-        sleep(800)
-        val settle = readPage(svc).index
-        if (settle != oldIndex) {
-            log("复查发现自动翻页：$oldIndex → $settle")
-            return true
-        }
         return false
+    }
+
+    /** 轻量读取页码：只遍历文本节点找 "x/y"。 */
+    private fun readProgressIndex(svc: AutoAccessibilityService): Int {
+        val root = svc.rootInActiveWindow ?: return -1
+        return findProgressIn(root) ?: -1
+    }
+
+    private fun findProgressIn(node: AccessibilityNodeInfo?): Int? {
+        if (node == null) return null
+        val t = node.text?.toString()
+        if (!t.isNullOrEmpty() && node.isVisibleToUser) {
+            Regex("(\\d{1,3})\\s*/\\s*(\\d{1,3})").find(t)?.let {
+                return it.groupValues[1].toIntOrNull()
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val r = findProgressIn(node.getChild(i))
+            if (r != null) return r
+        }
+        return null
     }
 
     // ---------------------------------------------------------------- page
