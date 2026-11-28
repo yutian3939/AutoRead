@@ -7,18 +7,22 @@ import android.app.Service
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.animation.ValueAnimator
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.TypedValue
+import kotlin.math.roundToInt
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -32,9 +36,27 @@ class OverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
     private var root: LinearLayout? = null
+    private lateinit var panel: LinearLayout
+    private lateinit var params: WindowManager.LayoutParams
     private lateinit var statusView: TextView
     private lateinit var taskLabel: TextView
     private lateinit var logView: TextView
+    private lateinit var expandedGroup: LinearLayout
+    private lateinit var collapsedGroup: LinearLayout
+    private lateinit var dragRow: LinearLayout
+    private lateinit var ball: View
+    private lateinit var toggleBtn: ImageButton
+    private var collapsed = false
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var lastRawX = 0f
+    private var lastRawY = 0f
+    private var ballMoved = false
+    private val touchSlop by lazy { android.view.ViewConfiguration.get(this).scaledTouchSlop }
+    /** 展开态窗口宽度：手机屏幕宽度的 90% */
+    private val panelWidth by lazy { (resources.displayMetrics.widthPixels * 0.9f).toInt() }
+    private val ballWindow by lazy { dp(50f) + dp(12f) }
+    private var settleAnim: ValueAnimator? = null
     private var selectedTaskId: String = ""
     private var logScroll: ScrollView? = null
     private val main = Handler(Looper.getMainLooper())
@@ -83,14 +105,14 @@ class OverlayService : Service() {
     }
 
     private fun buildOverlay() {
-        val panel = LinearLayout(this).apply {
+        panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_overlay)
             setPadding(dp(14f), dp(6f), dp(14f), dp(14f))
         }
 
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+        params = WindowManager.LayoutParams(
+            panelWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -98,21 +120,53 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(12f)
+            x = (resources.displayMetrics.widthPixels - panelWidth) / 2
             y = dp(150f)
         }
 
         val dragHandle = DragHandleView(this).apply {
             onDrag = { dx, dy ->
+                settleAnim?.cancel()
                 params.x += dx.toInt()
                 params.y += dy.toInt()
                 runCatching { windowManager.updateViewLayout(panel, params) }
             }
+            // 松手后弹性回到屏幕居中位置
+            onDragEnd = { moved ->
+                if (moved) {
+                    val (x, y) = centerAnchor()
+                    animateTo(x, y)
+                }
+            }
         }
-        panel.addView(
+
+        // 左上角箭头：默认朝上表示已展开，点击收起
+        toggleBtn = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_chevron_up)
+            background = null
+            imageAlpha = 170
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
+            setOnClickListener { setCollapsed(!collapsed) }
+        }
+
+        dragRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        dragRow.addView(toggleBtn, LinearLayout.LayoutParams(dp(26f), dp(26f)))
+        dragRow.addView(
             dragHandle,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+        )
+        panel.addView(
+            dragRow,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(30f))
         )
+
+        val body = FrameLayout(this)
+
+        expandedGroup = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -160,12 +214,7 @@ class OverlayService : Service() {
             background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_btn_start)
             setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
             stateListAnimator = null
-            setOnClickListener {
-                val task = selectedTask()
-                setStatus(true)
-                appendLog("开始：${task.title}")
-                task.start(applicationContext)
-            }
+            setOnClickListener { startSelected() }
         }
 
         val stopBtn = Button(this).apply {
@@ -175,10 +224,7 @@ class OverlayService : Service() {
             background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_btn_stop)
             setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
             stateListAnimator = null
-            setOnClickListener {
-                TaskRegistry.tasks.forEach { runCatching { it.stop() } }
-                setStatus(false)
-            }
+            setOnClickListener { stopAll() }
         }
 
         buttonRow.addView(
@@ -214,22 +260,196 @@ class OverlayService : Service() {
             setOnClickListener { cycleTask() }
         }
 
-        panel.addView(titleRow)
-        panel.addView(taskLabel)
-        panel.addView(buttonRow)
+        expandedGroup.addView(titleRow)
+        expandedGroup.addView(taskLabel)
+        expandedGroup.addView(buttonRow)
         updateTaskLabel()
-        panel.addView(
+        expandedGroup.addView(
             logScroll,
-            LinearLayout.LayoutParams(dp(300f), dp(132f))
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(132f)
+            )
         )
+
+        // 收起态：只有一颗悬浮球，颜色表示运行情况；点球还原窗口，拖动球可移动位置
+        ball = View(this).apply {
+            background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_ball_idle)
+            setOnTouchListener { _, event -> handleBallTouch(event) }
+        }
+        collapsedGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            addView(ball, LinearLayout.LayoutParams(dp(50f), dp(50f)))
+        }
+
+        body.addView(expandedGroup)
+        body.addView(collapsedGroup)
+        panel.addView(body)
 
         try {
             windowManager.addView(panel, params)
             root = panel
+            // 首次布局完成后固定居中
+            afterPanelLayout { snapToCenter() }
         } catch (e: Exception) {
             android.util.Log.e("AutoRead.Overlay", "addView failed", e)
             stopSelf()
         }
+    }
+
+    private fun afterPanelLayout(action: () -> Unit) {
+        panel.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(
+                v: View, left: Int, top: Int, right: Int, bottom: Int,
+                oldLeft: Int, oldTop: Int, oldRight: Int, oldBottom: Int
+            ) {
+                panel.removeOnLayoutChangeListener(this)
+                action()
+            }
+        })
+    }
+
+    private fun screenW(): Int = resources.displayMetrics.widthPixels
+
+    private fun screenH(): Int = resources.displayMetrics.heightPixels
+
+    /** 展开态锚点：屏幕水平居中、垂直居中 */
+    private fun centerAnchor(): Pair<Int, Int> {
+        val h = if (panel.height > 0) panel.height else dp(240f)
+        return (screenW() - panelWidth) / 2 to (screenH() - h) / 2
+    }
+
+    /** 收起态锚点：贴最近一侧边缘，左右各留 5% 屏宽，上下不超出 5%~95% 屏高 */
+    private fun ballAnchor(): Pair<Int, Int> {
+        val size = ballWindow
+        val marginX = (screenW() * 0.05f).toInt()
+        val marginY = (screenH() * 0.05f).toInt()
+        val centerX = params.x + size / 2
+        val x = if (centerX <= screenW() / 2) marginX else screenW() - marginX - size
+        val y = params.y.coerceIn(marginY, (screenH() - marginY - size).coerceAtLeast(marginY))
+        return x to y
+    }
+
+    private fun snapToCenter() {
+        val (x, y) = centerAnchor()
+        params.x = x
+        params.y = y
+        runCatching { windowManager.updateViewLayout(panel, params) }
+    }
+
+    /** 带弹性阻尼的回正动画 */
+    private fun animateTo(targetX: Int, targetY: Int) {
+        val fromX = params.x
+        val fromY = params.y
+        if (fromX == targetX && fromY == targetY) return
+        settleAnim?.cancel()
+        settleAnim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 420L
+            interpolator = OvershootInterpolator(1.6f)
+            addUpdateListener { animator ->
+                val f = animator.animatedValue as Float
+                params.x = (fromX + (targetX - fromX) * f).roundToInt()
+                params.y = (fromY + (targetY - fromY) * f).roundToInt()
+                runCatching { windowManager.updateViewLayout(panel, params) }
+            }
+            start()
+        }
+    }
+
+    /**
+     * 展开/收起：直接切换，无过渡动画。球停在窗口原位置（不移动窗口坐标）。
+     */
+    private fun setCollapsed(value: Boolean) {
+        if (value == collapsed || !this::expandedGroup.isInitialized) return
+        settleAnim?.cancel()
+        collapsed = value
+
+        if (value) {
+            params.width = ballWindow
+            dragRow.visibility = View.GONE
+            panel.background = null
+            panel.setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+            expandedGroup.visibility = View.GONE
+            collapsedGroup.visibility = View.VISIBLE
+            runCatching { windowManager.updateViewLayout(panel, params) }
+            // 球吸附到最近的左右边缘
+            val (x, y) = ballAnchor()
+            animateTo(x, y)
+        } else {
+            params.width = panelWidth
+            dragRow.visibility = View.VISIBLE
+            panel.background =
+                ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_overlay)
+            panel.setPadding(dp(14f), dp(6f), dp(14f), dp(14f))
+            expandedGroup.visibility = View.VISIBLE
+            collapsedGroup.visibility = View.GONE
+            runCatching { windowManager.updateViewLayout(panel, params) }
+            // 布局完成后回到屏幕居中
+            afterPanelLayout {
+                val (x, y) = centerAnchor()
+                animateTo(x, y)
+            }
+        }
+    }
+
+    /**
+     * 悬浮球：拖动移动窗口，轻点还原窗口。
+     */
+    private fun handleBallTouch(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                settleAnim?.cancel()
+                downRawX = event.rawX
+                downRawY = event.rawY
+                lastRawX = event.rawX
+                lastRawY = event.rawY
+                ballMoved = false
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!ballMoved &&
+                    (kotlin.math.abs(event.rawX - downRawX) > touchSlop ||
+                        kotlin.math.abs(event.rawY - downRawY) > touchSlop)
+                ) {
+                    ballMoved = true
+                }
+                if (ballMoved) {
+                    params.x = (params.x + (event.rawX - lastRawX)).toInt()
+                        .coerceIn(0, (screenW() - ballWindow).coerceAtLeast(0))
+                    params.y = (params.y + (event.rawY - lastRawY)).toInt()
+                        .coerceIn(0, (screenH() - ballWindow).coerceAtLeast(0))
+                    runCatching { windowManager.updateViewLayout(panel, params) }
+                }
+                lastRawX = event.rawX
+                lastRawY = event.rawY
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (ballMoved) {
+                    // 松手后吸附回最近边缘
+                    val (x, y) = ballAnchor()
+                    animateTo(x, y)
+                } else {
+                    setCollapsed(false)
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun startSelected() {
+        val task = selectedTask()
+        setStatus(true)
+        appendLog("开始：${task.title}")
+        task.start(applicationContext)
+    }
+
+    private fun stopAll() {
+        TaskRegistry.tasks.forEach { runCatching { it.stop() } }
+        setStatus(false)
     }
 
     private fun selectedTask(): AutomationTask =
@@ -254,10 +474,16 @@ class OverlayService : Service() {
     }
 
     private fun setStatus(running: Boolean) {
-        statusView.text = if (running) "运行中" else "已停止"
+        val text = if (running) "运行中" else "已停止"
+        statusView.text = text
         statusView.setBackgroundResource(
             if (running) R.drawable.bg_pill_running else R.drawable.bg_pill_idle
         )
+        if (this::ball.isInitialized) {
+            ball.setBackgroundResource(
+                if (running) R.drawable.bg_ball_running else R.drawable.bg_ball_idle
+            )
+        }
     }
 
     private fun appendLog(line: String) {
