@@ -96,10 +96,11 @@ object DialogueRunner {
             val button = findButton(svc, "长按说话")
             val x = button?.centerX() ?: (svc.resources.displayMetrics.widthPixels / 2)
             val y = button?.centerY() ?: (svc.resources.displayMetrics.heightPixels * 94 / 100)
-            val holdMs = ((pcm.size * 1000L) / MicInjector.SAMPLE_RATE + 900L)
-                .coerceIn(2500L, 9000L)
+            // 按住时长按音频实际长度计算：音频时长 + 800ms 尾部，避免长句被截断
+            val audioMs = (pcm.size * 1000L) / MicInjector.SAMPLE_RATE
+            val holdMs = (audioMs + 800L).coerceIn(2500L, 30000L)
 
-            log("长按说话 ${holdMs}ms @($x,$y)")
+            log("音频 ${audioMs}ms，长按说话 ${holdMs}ms @($x,$y)")
             MicInjector.playPcm(pcm)
             sleep(60)
             longPress(svc, x, y, holdMs)
