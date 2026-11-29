@@ -38,6 +38,23 @@ class SettingsActivity : AppCompatActivity() {
             updateHint()
         }
 
+        val overrideSwitch = findViewById<MaterialSwitch>(R.id.switch_tts_override)
+        val groupOverride = findViewById<android.view.View>(R.id.group_tts_override)
+        var independent = TaskSettings.wordTtsProvider(this) != TtsEngine.PROVIDER_GLOBAL
+        overrideSwitch.isChecked = independent
+        groupOverride.visibility = if (independent) android.view.View.VISIBLE else android.view.View.GONE
+        overrideSwitch.setOnCheckedChangeListener { _, checked ->
+            independent = checked
+            groupOverride.visibility = if (checked) android.view.View.VISIBLE else android.view.View.GONE
+            if (!checked) {
+                // 关闭独立设置：恢复跟随全局
+                TaskSettings.setWordTtsProvider(this, TtsEngine.PROVIDER_GLOBAL)
+                val i = providerValues.indexOf(TtsEngine.PROVIDER_GLOBAL).coerceAtLeast(0)
+                provider.setText(providerLabels[i], false)
+                updateHint()
+            }
+        }
+
         val valueText = findViewById<TextView>(R.id.text_score_value)
         val slider = findViewById<Slider>(R.id.slider_score)
         val current = TaskSettings.minScore(this).toFloat().coerceIn(50f, 100f)

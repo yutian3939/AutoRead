@@ -37,6 +37,20 @@ class DialogueSettingsActivity : AppCompatActivity() {
             DialogueSettings.setTtsProvider(this, providerValues[position])
         }
 
+        val overrideSwitch = findViewById<MaterialSwitch>(R.id.switch_ai_override)
+        val groupAi = findViewById<android.view.View>(R.id.group_ai)
+        val hasOverride = DialogueSettings.baseUrl(this).isNotBlank() ||
+            DialogueSettings.apiKey(this).isNotBlank() ||
+            DialogueSettings.model(this).isNotBlank() ||
+            DialogueSettings.ttsModel(this).isNotBlank() ||
+            DialogueSettings.voice(this).isNotBlank() ||
+            DialogueSettings.ttsProvider(this) != TtsEngine.PROVIDER_GLOBAL
+        overrideSwitch.isChecked = hasOverride
+        groupAi.visibility = if (hasOverride) android.view.View.VISIBLE else android.view.View.GONE
+        overrideSwitch.setOnCheckedChangeListener { _, checked ->
+            groupAi.visibility = if (checked) android.view.View.VISIBLE else android.view.View.GONE
+        }
+
         val endSwitch = findViewById<MaterialSwitch>(R.id.switch_end)
         endSwitch.isChecked = DialogueSettings.autoSubmit(this)
         endSwitch.setOnCheckedChangeListener { _, checked ->
@@ -61,24 +75,33 @@ class DialogueSettingsActivity : AppCompatActivity() {
         }
 
         findViewById<MaterialButton>(R.id.btn_save).setOnClickListener {
-            DialogueSettings.setBaseUrl(this, baseUrl.text?.toString()?.trim().orEmpty())
-            DialogueSettings.setApiKey(this, apiKey.text?.toString()?.trim().orEmpty())
-            DialogueSettings.setModel(this, model.text?.toString()?.trim().orEmpty())
             DialogueSettings.setPrompt(this, prompt.text?.toString()?.trim().orEmpty())
-            DialogueSettings.setTtsModel(this, ttsModel.text?.toString()?.trim().orEmpty())
-            DialogueSettings.setVoice(this, voice.text?.toString()?.trim().orEmpty())
             DialogueSettings.setRounds(this, slider.value.toInt())
-            val currentLabel = provider.text?.toString().orEmpty()
-            val providerIndex = providerLabels.indexOf(currentLabel)
-            if (providerIndex >= 0) {
-                DialogueSettings.setTtsProvider(this, providerValues[providerIndex])
+            if (!overrideSwitch.isChecked) {
+                // 关闭独立设置：清掉本流程的模型 / 语音覆盖，全部跟随全局
+                DialogueSettings.setBaseUrl(this, "")
+                DialogueSettings.setApiKey(this, "")
+                DialogueSettings.setModel(this, "")
+                DialogueSettings.setTtsModel(this, "")
+                DialogueSettings.setVoice(this, "")
+                DialogueSettings.setTtsProvider(this, TtsEngine.PROVIDER_GLOBAL)
+            } else {
+                DialogueSettings.setBaseUrl(this, baseUrl.text?.toString()?.trim().orEmpty())
+                DialogueSettings.setApiKey(this, apiKey.text?.toString()?.trim().orEmpty())
+                DialogueSettings.setModel(this, model.text?.toString()?.trim().orEmpty())
+                DialogueSettings.setTtsModel(this, ttsModel.text?.toString()?.trim().orEmpty())
+                DialogueSettings.setVoice(this, voice.text?.toString()?.trim().orEmpty())
+                val currentLabel = provider.text?.toString().orEmpty()
+                val providerIndex = providerLabels.indexOf(currentLabel)
+                if (providerIndex >= 0) {
+                    DialogueSettings.setTtsProvider(this, providerValues[providerIndex])
+                }
             }
             Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
             finish()
         }
 
         findViewById<TextView>(R.id.text_hint).text =
-            "Base URL / API Key / 模型留空时跟随「全局语音（TTS）设置」里对应接口的配置，" +
-                "填了才以本页为准。TTS 方案选「使用全局配置」时语音也走全局。"
+            "默认跟随「语言模型」与「TTS」页的全局配置；需要为这个流程单独指定时，打开「其他设置 → 独立设置」。"
     }
 }
