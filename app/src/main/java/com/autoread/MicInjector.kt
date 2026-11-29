@@ -72,7 +72,11 @@ object MicInjector {
         // 需要数百毫秒~数秒）。建轨过早会被 audioserver 以“audio attributes tags not allowed”
         // 拒绝，得到的 AudioTrack 处于未初始化状态。因此这里轮询重试，而不是只试一次。
         val t = createInjectionTrack(h, INJECTION_TIMEOUT_MS)
-            ?: error("注入轨创建失败（等待 shell 身份生效超时）")
+        if (t == null) {
+            // 失败时把已注册的 policy 关掉，避免残留策略影响下一次重试
+            runCatching { h.close() }
+            error("注入轨创建失败（等待 shell 身份生效超时）")
+        }
         t.play()
 
         handle = h

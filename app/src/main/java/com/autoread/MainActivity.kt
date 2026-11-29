@@ -283,12 +283,15 @@ class MainActivity : AppCompatActivity() {
             }
             val result = MicInjector.start(this@MainActivity)
             if (result.isFailure) {
+                // 提权标记可能已过期，作废后下次重新提权
+                Elevation.invalidate()
                 toast("虚拟麦启动失败：${result.exceptionOrNull()?.message}")
                 return@launch
             }
             MicInjector.playTone(440.0, 1.5)
             delay(1800)
             MicInjector.stop()
+            Elevation.release()
             refreshStatus()
             toast("自检完成：已播放 1.5 秒测试音")
         }

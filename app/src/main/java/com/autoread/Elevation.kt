@@ -37,6 +37,13 @@ object Elevation {
         isElevated = false
     }
 
+    /** 身份可能已失效（例如 instrumentation 已结束）：作废标记，允许下次重新提权。 */
+    fun invalidate() {
+        runCatching { com.indidevs.android.shellom.instrumentation.ElevationRelease.release() }
+        isElevated = false
+        Log.w(TAG, "elevation invalidated")
+    }
+
     fun shizukuAlive(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
 
     fun shizukuPermitted(): Boolean = runCatching {

@@ -287,6 +287,13 @@ if (strlen(attr.tags) != 0) {            // 注入轨由 AudioPolicy.createAudio
 
 > 若将来身份一直不生效（例如提权失败），8 秒后会报“注入轨创建失败（等待 shell 身份生效超时）”。
 
+### 9.1.1 注入轨创建失败（等待 shell 身份生效超时）
+
+`Elevation.isElevated` 只是本地标记，instrumentation 结束后身份即失效，但标记可能残留。
+此时再启动不会重新提权，建轨必然超时。`ensureEngine` 现在会在失败时调用
+`Elevation.invalidate()` 作废标记、等待 1.5s 后重新提权并重试一次；
+若两次都失败才报“虚拟麦启动失败”。
+
 ### 9.2 无障碍依赖
 
 `adoptShellPermissionIdentity` 需要 `UiAutomation`，而它依赖无障碍服务真正绑定（`dumpsys accessibility` 的 `Bound services` 非空）。MIUI/HyperOS 上通过 `settings put` 写入后经常不绑定，需要手动在「设置 → 辅助功能 → 已下载的应用」打开，或重启一次。

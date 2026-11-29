@@ -236,24 +236,38 @@ object DialogueRunner {
     // ------------------------------------------------------------ engine
 
     private fun ensureEngine(ctx: Context): Boolean {
-        if (!Elevation.isElevated) {
-            log("Shizuku 提权…")
-            val ok = kotlinx.coroutines.runBlocking {
-                Elevation.elevate(ctx, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO))
+        var engineReady = false
+        for (attempt in 0 until 2) {
+            if (!Elevation.isElevated) {
+                log(if (attempt == 0) "Shizuku 提权…" else "重新提权…")
+                val ok = kotlinx.coroutines.runBlocking {
+                    Elevation.elevate(ctx, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO))
+                }
+                if (!ok) {
+                    log("提权失败，请检查 Shizuku")
+                    return false
+                }
             }
-            if (!ok) {
-                log("提权失败，请检查 Shizuku")
-                return false
+            if (MicInjector.isDeployed) {
+                engineReady = true
+                break
             }
-        }
-        if (!MicInjector.isDeployed) {
             val r = MicInjector.start(ctx)
-            if (r.isFailure) {
-                log("虚拟麦启动失败：${r.exceptionOrNull()?.message}")
-                return false
+            if (r.isSuccess) {
+                Elevation.release()
+                sleep(1200)
+                engineReady = true
+                break
             }
-            Elevation.release()
-            sleep(1200)
+            log("虚拟麦启动失败：${r.exceptionOrNull()?.message}")
+            // isElevated 可能是过期的（instrumentation 已结束）：作废后重新提权再试一次
+            Elevation.invalidate()
+            // 等上一次 instrumentation 完全退出，再重新提权
+            sleep(1500)
+        }
+        if (!engineReady) {
+            log("虚拟麦启动失败：重新提权后仍无法建立注入轨")
+            return false
         }
         if (AutoAccessibilityService.instance == null) {
             rebindAccessibility(ctx)
