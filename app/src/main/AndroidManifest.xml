@@ -40,6 +40,14 @@
             android:name=".TtsSettingsActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".LlmSettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".AboutActivity"
+            android:exported="false" />
+
         <service
             android:name=".AutoAccessibilityService"
             android:exported="true"

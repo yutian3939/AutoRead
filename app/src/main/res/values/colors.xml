@@ -13,4 +13,6 @@
     <color name="ok_green">#2E7D32</color>
     <color name="warn_amber">#B26A00</color>
     <color name="err_red">#B3261E</color>
+    <color name="dock_active">#2E6C4F</color>
+    <color name="dock_inactive">#717971</color>
 </resources>

@@ -22,10 +22,6 @@ import org.json.JSONObject
 
 class TtsSettingsActivity : AppCompatActivity() {
 
-    private lateinit var llmBaseUrl: TextInputEditText
-    private lateinit var llmApiKey: TextInputEditText
-    private lateinit var llmChatModel: TextInputEditText
-
     private lateinit var provider: MaterialAutoCompleteTextView
     private lateinit var ttsModel: MaterialAutoCompleteTextView
     private lateinit var ttsVoice: MaterialAutoCompleteTextView
@@ -74,11 +70,8 @@ class TtsSettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_tts_settings)
 
-        findViewById<MaterialToolbar>(R.id.toolbar).setNavigationOnClickListener { finish() }
+        findViewById<DockBar>(R.id.dock).select(DockBar.Tab.TTS)
 
-        llmBaseUrl = findViewById(R.id.input_llm_base_url)
-        llmApiKey = findViewById(R.id.input_llm_api_key)
-        llmChatModel = findViewById(R.id.input_llm_chat_model)
         provider = findViewById(R.id.input_tts_provider)
         ttsModel = findViewById(R.id.input_tts_model)
         ttsVoice = findViewById(R.id.input_tts_voice)
@@ -92,9 +85,6 @@ class TtsSettingsActivity : AppCompatActivity() {
         voiceCustomModel = findViewById(R.id.input_voice_custom_model)
         voiceCustomVoice = findViewById(R.id.input_voice_custom_voice)
 
-        llmBaseUrl.setText(TtsSettings.llmBaseUrl(this))
-        llmApiKey.setText(TtsSettings.llmApiKey(this))
-        llmChatModel.setText(TtsSettings.llmChatModel(this))
 
         provider.setSimpleItems(providerLabels.toTypedArray())
         pickedProvider = TtsEngine.normalizeProvider(TtsSettings.provider(this)).let {
@@ -225,8 +215,8 @@ class TtsSettingsActivity : AppCompatActivity() {
 
         findViewById<MaterialButton>(R.id.btn_fetch_catalog).setOnClickListener {
             fetchCatalogInto(
-                llmBaseUrl.text?.toString()?.trim().orEmpty(),
-                llmApiKey.text?.toString()?.trim().orEmpty(),
+                TtsSettings.llmBaseUrl(this),
+                TtsSettings.llmApiKey(this),
                 ttsModel,
                 ttsVoice
             )
@@ -239,21 +229,6 @@ class TtsSettingsActivity : AppCompatActivity() {
                 voiceCustomModel,
                 voiceCustomVoice
             )
-        }
-
-        findViewById<MaterialButton>(R.id.btn_test_llm).setOnClickListener {
-            val base = llmBaseUrl.text?.toString()?.trim().orEmpty()
-            if (base.isEmpty()) {
-                Toast.makeText(this, "请先填语言模型的 Base URL", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            val key = llmApiKey.text?.toString()?.trim().orEmpty()
-            val model = llmChatModel.text?.toString()?.trim().orEmpty()
-            Toast.makeText(this, "正在测试语言模型…", Toast.LENGTH_SHORT).show()
-            Thread {
-                val result = testChat(base, key, model)
-                runOnUiThread { Toast.makeText(this, result, Toast.LENGTH_LONG).show() }
-            }.start()
         }
 
         findViewById<MaterialButton>(R.id.btn_preview).setOnClickListener {
@@ -298,9 +273,6 @@ class TtsSettingsActivity : AppCompatActivity() {
         }
 
         findViewById<MaterialButton>(R.id.btn_save).setOnClickListener {
-            TtsSettings.setLlmBaseUrl(this, llmBaseUrl.text?.toString()?.trim().orEmpty())
-            TtsSettings.setLlmApiKey(this, llmApiKey.text?.toString()?.trim().orEmpty())
-            TtsSettings.setLlmChatModel(this, llmChatModel.text?.toString()?.trim().orEmpty())
             TtsSettings.setProvider(this, pickedProvider)
             TtsSettings.setTtsModel(this, ttsModel.text?.toString()?.trim().orEmpty())
             TtsSettings.setTtsVoice(this, ttsVoice.text?.toString()?.trim().orEmpty())
@@ -332,7 +304,7 @@ class TtsSettingsActivity : AppCompatActivity() {
         }
 
         findViewById<TextView>(R.id.text_hint).text =
-            "语音方案选「跟随语言模型」时复用上面语言模型的 Base URL 与 API Key，适合对话与语音同一个服务；" +
+            "语音方案选「跟随语言模型」时复用「语言模型」页里的 Base URL 与 API Key，适合对话与语音同一个服务；" +
                 "选「自定义语音接口」时是独立地址与 Key，不会跟随语言模型（用于对话和语音在不同服务的情况）。" +
                 "注意：VoiceStudio 的 omnivoice 没有默认音色，音色要填档案名（如 DLX）或档案 id，否则会随机。"
     }
@@ -643,46 +615,12 @@ class TtsSettingsActivity : AppCompatActivity() {
         return conn.inputStream.bufferedReader().use { it.readText() }
     }
 
-    /** 语言模型连通性：真发一次极短的 /chat/completions。 */
-    private fun testChat(baseUrl: String, apiKey: String, model: String): String = runCatching {
-        val conn = (URL(TtsEngine.endpoint(baseUrl, "chat/completions"))
-            .openConnection() as HttpURLConnection).apply {
-            connectTimeout = 8000
-            readTimeout = 30000
-            requestMethod = "POST"
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
-        }
-        val body = JSONObject()
-            .put("model", model.ifBlank { TtsSettings.DEFAULT_CHAT_MODEL })
-            .put(
-                "messages",
-                org.json.JSONArray().put(
-                    JSONObject().put("role", "user").put("content", "ping")
-                )
-            )
-            .put("max_tokens", 1)
-            .toString()
-        conn.outputStream.use { it.write(body.toByteArray()) }
-        val code = conn.responseCode
-        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-            ?.bufferedReader()?.use { it.readText() }.orEmpty()
-        if (code in 200..299) {
-            "语言模型连通正常（HTTP $code）"
-        } else {
-            "语言模型返回 HTTP $code：${text.take(120)}"
-        }
-    }.getOrElse {
-        "语言模型连接失败：${it.message}"
-    }
-
     /** 当前语音方案实际会用的配置，供「测试语音模型」使用。 */
     private fun currentTtsConfig(): TtsEngine.Config = when (pickedProvider) {
         TtsEngine.PROVIDER_FOLLOW, TtsEngine.PROVIDER_AUTO -> TtsEngine.Config(
             provider = pickedProvider,
-            baseUrl = llmBaseUrl.text?.toString()?.trim().orEmpty(),
-            apiKey = llmApiKey.text?.toString()?.trim().orEmpty(),
+            baseUrl = TtsSettings.llmBaseUrl(this),
+            apiKey = TtsSettings.llmApiKey(this),
             model = ttsModel.text?.toString()?.trim().orEmpty(),
             voice = ttsVoice.text?.toString()?.trim().orEmpty(),
             accent = pickedAccent
