@@ -242,6 +242,9 @@ object TtsEngine {
             if (code !in 200..299) {
                 val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
                 log("tts 接口 HTTP $code：${err.take(160)}")
+                if (code == 401 || code == 403) {
+                    log("鉴权失败或该地址不提供语音服务：检查「自定义语音接口」的 Base URL / Key / PIN")
+                }
                 return null
             }
             val bytes = conn.inputStream.use { it.readBytes() }
