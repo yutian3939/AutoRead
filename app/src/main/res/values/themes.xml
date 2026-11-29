@@ -15,4 +15,16 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
+
+    <!-- dock 页面切换不要滑动动画：由主题 + DockActivity 双重保证 -->
+    <style name="Animation.AutoRead.None" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@null</item>
+        <item name="android:activityOpenExitAnimation">@null</item>
+        <item name="android:activityCloseEnterAnimation">@null</item>
+        <item name="android:activityCloseExitAnimation">@null</item>
+    </style>
+
+    <style name="Theme.AutoRead.Dock" parent="Theme.AutoRead">
+        <item name="android:windowAnimationStyle">@style/Animation.AutoRead.None</item>
+    </style>
 </resources>

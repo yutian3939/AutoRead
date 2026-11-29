@@ -9,7 +9,6 @@ import android.view.View
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -20,7 +19,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONObject
 
-class TtsSettingsActivity : AppCompatActivity() {
+class TtsSettingsActivity : DockActivity() {
 
     private lateinit var provider: MaterialAutoCompleteTextView
     private lateinit var ttsModel: MaterialAutoCompleteTextView

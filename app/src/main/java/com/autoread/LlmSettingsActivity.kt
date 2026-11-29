@@ -2,7 +2,6 @@ package com.autoread
 
 import android.os.Bundle
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.textfield.TextInputEditText
@@ -12,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** 语言模型（对话）配置页。TTS 的「跟随语言模型」方案也会复用这里的 Base URL / Key。 */
-class LlmSettingsActivity : AppCompatActivity() {
+class LlmSettingsActivity : DockActivity() {
 
     private lateinit var baseUrl: TextInputEditText
     private lateinit var apiKey: TextInputEditText

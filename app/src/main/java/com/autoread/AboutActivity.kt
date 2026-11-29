@@ -5,12 +5,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 
 /** 关于页：版本、开源协议、免责声明与项目链接。 */
-class AboutActivity : AppCompatActivity() {
+class AboutActivity : DockActivity() {
 
     private companion object {
         const val PROJECT_URL = "https://github.com/yutian3939/AutoRead"

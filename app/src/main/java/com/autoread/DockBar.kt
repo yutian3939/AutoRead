@@ -76,9 +76,12 @@ class DockBar @JvmOverloads constructor(
         if (ctx is Activity && ctx::class.java == target) return
         ctx.startActivity(
             Intent(ctx, target).addFlags(
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
             )
         )
+        @Suppress("DEPRECATION")
         (ctx as? Activity)?.overridePendingTransition(0, 0)
     }
 }
