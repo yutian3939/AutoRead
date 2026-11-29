@@ -19,8 +19,6 @@ object MicInjector {
     private const val TAG = "AutoRead.Mic"
     const val SAMPLE_RATE = 48000
     private const val FRAME_SAMPLES = 960 // 20ms
-    private const val INJECTION_RETRY_MS = 200L
-    private const val INJECTION_TIMEOUT_MS = 8_000L
 
     @Volatile
     private var handle: VMicHandle? = null
@@ -68,11 +66,7 @@ object MicInjector {
         )
 
         val h = VMicEngine(context).deployMic(mission)
-        // 关键：adoptShellPermissionIdentity 对 audioserver 的生效是异步的（Android 16 上实测
-        // 需要数百毫秒~数秒）。建轨过早会被 audioserver 以“audio attributes tags not allowed”
-        // 拒绝，得到的 AudioTrack 处于未初始化状态。因此这里轮询重试，而不是只试一次。
-        val t = createInjectionTrack(h, INJECTION_TIMEOUT_MS)
-            ?: error("注入轨创建失败（等待 shell 身份生效超时）")
+        val t = requireNotNull(h.createManualTrack()) { "createManualTrack returned null" }
         t.play()
 
         handle = h
@@ -84,33 +78,6 @@ object MicInjector {
             start()
         }
         Log.i(TAG, "virtual mic deployed: $format")
-    }
-
-    /**
-     * 反复尝试创建注入轨，直到 AudioTrack 真正初始化（或超时）。
-     *
-     * Android 16 起 audioserver 会校验注入轨上的 `addr=` tag，而
-     * `adoptShellPermissionIdentity` 的生效是异步的：提权后立刻建轨会被拒，
-     * 返回一个未初始化的 AudioTrack。这里以 200ms 间隔重试，避免依赖固定 sleep。
-     */
-    private fun createInjectionTrack(h: VMicHandle, timeoutMs: Long): AudioTrack? {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        var attempt = 0
-        while (true) {
-            attempt++
-            val track = runCatching { h.createManualTrack() }.getOrNull()
-            if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
-                Log.i(TAG, "injection track ready after $attempt attempt(s)")
-                return track
-            }
-            runCatching { track?.release() }
-            if (System.currentTimeMillis() >= deadline) {
-                Log.e(TAG, "injection track still unavailable after $attempt attempt(s)")
-                return null
-            }
-            Log.w(TAG, "injection track not ready (attempt $attempt), retry in ${INJECTION_RETRY_MS}ms")
-            Thread.sleep(INJECTION_RETRY_MS)
-        }
     }
 
     private fun feedLoop(t: AudioTrack) {
