@@ -332,9 +332,9 @@ class TtsSettingsActivity : AppCompatActivity() {
         }
 
         findViewById<TextView>(R.id.text_hint).text =
-            "「跟随语言模型」直接复用上面语言模型的 Base URL 与 API Key（含 ?pin= 共享地址），只需配一次。" +
-                "注意：VoiceStudio 的 omnivoice 没有默认音色，音色必须填档案名（如 DLX）或档案 id，" +
-                "否则 alloy 之类别名会落到随机音色。开启语音克隆（上传建档）时音色自动用档案，不用手选。"
+            "语音方案选「跟随语言模型」时复用上面语言模型的 Base URL 与 API Key，适合对话与语音同一个服务；" +
+                "选「自定义语音接口」时是独立地址与 Key，不会跟随语言模型（用于对话和语音在不同服务的情况）。" +
+                "注意：VoiceStudio 的 omnivoice 没有默认音色，音色要填档案名（如 DLX）或档案 id，否则会随机。"
     }
 
     private fun transcribeCloneText() {

@@ -57,10 +57,12 @@ object TtsSettings {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    private fun firstNonBlank(context: Context, vararg keys: String): String {
+    /** 新键写过（哪怕写空）就以新键为准，只有从未写过时才回退到旧键。 */
+    private fun ownOrLegacy(context: Context, key: String, vararg legacyKeys: String): String {
         val p = prefs(context)
-        for (key in keys) {
-            val value = p.getString(key, null)
+        if (p.contains(key)) return p.getString(key, "").orEmpty()
+        for (legacy in legacyKeys) {
+            val value = p.getString(legacy, null)
             if (!value.isNullOrBlank()) return value
         }
         return ""
@@ -83,7 +85,7 @@ object TtsSettings {
     // ------------------------------------------------------------ 语言模型
 
     fun llmBaseUrl(context: Context): String = TtsEngine.normalizeBaseUrl(
-        firstNonBlank(
+        ownOrLegacy(
             context,
             KEY_LLM_BASE_URL,
             LEGACY_CUSTOM_BASE_URL,
@@ -95,7 +97,7 @@ object TtsSettings {
         prefs(context).edit().putString(KEY_LLM_BASE_URL, TtsEngine.normalizeBaseUrl(value)).apply()
     }
 
-    fun llmApiKey(context: Context): String = firstNonBlank(
+    fun llmApiKey(context: Context): String = ownOrLegacy(
         context,
         KEY_LLM_API_KEY,
         LEGACY_CUSTOM_API_KEY,
@@ -106,7 +108,7 @@ object TtsSettings {
         prefs(context).edit().putString(KEY_LLM_API_KEY, value).apply()
     }
 
-    fun llmChatModel(context: Context): String = firstNonBlank(
+    fun llmChatModel(context: Context): String = ownOrLegacy(
         context,
         KEY_LLM_CHAT_MODEL,
         LEGACY_CUSTOM_CHAT_MODEL,
@@ -119,7 +121,7 @@ object TtsSettings {
 
     // ------------------------------------------------------------ 语音模型
 
-    fun ttsModel(context: Context): String = firstNonBlank(
+    fun ttsModel(context: Context): String = ownOrLegacy(
         context,
         KEY_TTS_MODEL,
         LEGACY_CUSTOM_MODEL,
@@ -130,7 +132,7 @@ object TtsSettings {
         prefs(context).edit().putString(KEY_TTS_MODEL, value).apply()
     }
 
-    fun ttsVoice(context: Context): String = firstNonBlank(
+    fun ttsVoice(context: Context): String = ownOrLegacy(
         context,
         KEY_TTS_VOICE,
         LEGACY_CUSTOM_VOICE,
@@ -143,30 +145,25 @@ object TtsSettings {
 
     // ------------------------------------------------------------ 自定义语音接口（含克隆）
 
-    /** 留空则复用语言模型的 Base URL，手机上只需填一次地址。 */
-    fun voiceCustomBaseUrl(context: Context): String {
-        val own = TtsEngine.normalizeBaseUrl(
-            firstNonBlank(context, KEY_VOICE_CUSTOM_BASE_URL, LEGACY_CUSTOM_BASE_URL)
-        )
-        return own.ifEmpty { llmBaseUrl(context) }
-    }
+    /** 自定义语音接口完全独立，不会复用语言模型的地址；留空表示未配置。 */
+    fun voiceCustomBaseUrl(context: Context): String = TtsEngine.normalizeBaseUrl(
+        ownOrLegacy(context, KEY_VOICE_CUSTOM_BASE_URL, LEGACY_CUSTOM_BASE_URL)
+    )
 
     fun setVoiceCustomBaseUrl(context: Context, value: String) {
         prefs(context).edit()
             .putString(KEY_VOICE_CUSTOM_BASE_URL, TtsEngine.normalizeBaseUrl(value)).apply()
     }
 
-    /** 留空则复用语言模型的 API Key。 */
-    fun voiceCustomApiKey(context: Context): String {
-        val own = firstNonBlank(context, KEY_VOICE_CUSTOM_API_KEY, LEGACY_CUSTOM_API_KEY)
-        return own.ifEmpty { llmApiKey(context) }
-    }
+    /** 同样独立，不会复用语言模型的 Key。 */
+    fun voiceCustomApiKey(context: Context): String =
+        ownOrLegacy(context, KEY_VOICE_CUSTOM_API_KEY, LEGACY_CUSTOM_API_KEY)
 
     fun setVoiceCustomApiKey(context: Context, value: String) {
         prefs(context).edit().putString(KEY_VOICE_CUSTOM_API_KEY, value).apply()
     }
 
-    fun voiceCustomModel(context: Context): String = firstNonBlank(
+    fun voiceCustomModel(context: Context): String = ownOrLegacy(
         context,
         KEY_VOICE_CUSTOM_MODEL,
         LEGACY_CUSTOM_MODEL
@@ -176,7 +173,7 @@ object TtsSettings {
         prefs(context).edit().putString(KEY_VOICE_CUSTOM_MODEL, value).apply()
     }
 
-    fun voiceCustomVoice(context: Context): String = firstNonBlank(
+    fun voiceCustomVoice(context: Context): String = ownOrLegacy(
         context,
         KEY_VOICE_CUSTOM_VOICE,
         LEGACY_CUSTOM_VOICE

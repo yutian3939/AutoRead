@@ -183,7 +183,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:hint="语音接口 Base URL（留空=复用语言模型地址）"
+                    android:hint="语音接口 Base URL（独立地址，例如 VoiceStudio 的 /v1?pin=）"
                     style="@style/Widget.Material3.TextInputLayout.OutlinedBox">
 
                     <com.google.android.material.textfield.TextInputEditText
