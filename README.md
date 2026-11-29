@@ -62,7 +62,7 @@ Android 上的**免 root 自动化工具**：通过 Shizuku 提权 + 无障碍 +
 
 > 覆盖安装说明：仓库内置了统一的开发签名（`app/autoread-debug.keystore`），
 > 所有贡献者构建的 APK 可以互相覆盖安装。如果你装过旧签名的 v1.0.0 Release，
-> 第一次更新时需要先 `adb uninstall com.autoread`。详见 [开发文档](docs/DEVELOPMENT.md#41-签名与覆盖安装)。
+> 第一次更新时需要先 `adb uninstall com.autoread`。
 
 ## 使用说明
 
@@ -110,23 +110,22 @@ app
 - 虚拟麦：`AudioRecord(REMOTE_SUBMIX)` + `AudioPolicy` loopback 注入
 - 页面读取：无障碍树按「页码节点」锚定当前轮播页，过滤不可见/移出屏幕节点
 
-## 开发文档
-
-架构说明、调试命令、新增流程指南与机型适配记录见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
-
 ## 构建
 
-```bash
-./gradlew :app:assembleDebug
+工具链放在项目内 `.dev_env/`，不依赖全局安装：
+
+```powershell
+.\.dev_env\build.ps1 --no-daemon :app:assembleDebug
 ```
 
-- JDK 17
-- Android SDK 36
+- JDK 17、Android SDK 36、Gradle 8.13 位于 `.dev_env/`
 - AGP 8.13 / Kotlin 2.4
 
 > 仓库内置共享调试签名 `app/autoread-debug.keystore`，`debug` 构建会自动使用，
 > 因此所有贡献者构建出的 APK 签名一致、可互相覆盖安装。该密钥仅供开发调试，
 > 不具备保密性，请勿用于正式发布。
+
+首次联网构建后，后续可加 `--offline` 离线构建。
 
 > 需要 `debuggable=true`：`am instrument` 提权要求目标包可调试。
 

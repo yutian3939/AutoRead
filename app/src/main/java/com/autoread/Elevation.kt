@@ -32,10 +32,9 @@ object Elevation {
     /** 引擎部署完成后调用：结束 instrumentation，让无障碍服务可以重新绑定。 */
     fun release() {
         com.indidevs.android.shellom.instrumentation.ElevationRelease.release()
-        // 关键：instrumentation 结束后 shell 身份随之失效，标记必须同步复位，
-        // 否则后续 deployMic 会在“看起来已提权”的状态下创建注入轨并被拒绝。
+        // instrumentation 结束后 shell 身份随之失效，标记必须同步复位，
+        // 否则后续 deployMic 会在“看起来已提权”的状态下建轨并被拒绝。
         isElevated = false
-        Log.i(TAG, "shell identity released")
     }
 
     fun shizukuAlive(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
@@ -59,7 +58,9 @@ object Elevation {
             )
             provider.awaitContext()
             isElevated = true
-            Log.i(TAG, "shell identity adopted")
+            // 注意：checkSelfPermission 查的是安装包权限，不反映 adoptShellPermissionIdentity 的临时身份，
+            // 这里只做记录，不作为判断依据。
+            Log.i(TAG, "shell identity adopted (adopted identity is not visible to checkSelfPermission)")
             true
         }.getOrElse {
             Log.e(TAG, "elevation failed", it)

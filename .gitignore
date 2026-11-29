@@ -4,3 +4,6 @@ local.properties
 *.iml
 .idea/
 captures/
+
+# 项目内本地工具链：JDK / Android SDK / Gradle / Gradle 缓存
+/.dev_env/
