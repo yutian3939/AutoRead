@@ -223,6 +223,12 @@ object Runner {
     }
 
     private fun ensureEngine(ctx: Context): Boolean {
+        // 麦克风已经部署过：写 PCM 不需要 shell 身份，不必再跑 instrumentation。
+        // 反复提权会解绑无障碍服务，而 MIUI/HyperOS 上重绑经常不生效（表现为“无障碍服务未连接”）。
+        if (MicInjector.isDeployed) {
+            log("虚拟麦克风已在运行，跳过提权")
+            return true
+        }
         repeat(2) { attempt ->
             if (!Elevation.isElevated) {
                 // 上一次运行的 instrumentation 可能还挂着，会让本次 adopt 静默失败：
