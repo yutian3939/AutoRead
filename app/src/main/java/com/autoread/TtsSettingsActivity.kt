@@ -30,6 +30,7 @@ class TtsSettingsActivity : DockActivity() {
     private lateinit var groupVoiceCustom: View
     private lateinit var groupYoudao: View
     private lateinit var groupNote: TextView
+    private lateinit var providerDesc: TextView
 
     private lateinit var voiceCustomBaseUrl: TextInputEditText
     private lateinit var voiceCustomKey: TextInputEditText
@@ -79,6 +80,7 @@ class TtsSettingsActivity : DockActivity() {
         groupVoiceCustom = findViewById(R.id.group_voice_custom)
         groupYoudao = findViewById(R.id.group_youdao)
         groupNote = findViewById(R.id.text_group_note)
+        providerDesc = findViewById(R.id.text_provider_desc)
         voiceCustomBaseUrl = findViewById(R.id.input_voice_custom_base_url)
         voiceCustomKey = findViewById(R.id.input_voice_custom_api_key)
         voiceCustomModel = findViewById(R.id.input_voice_custom_model)
@@ -303,9 +305,7 @@ class TtsSettingsActivity : DockActivity() {
         }
 
         findViewById<TextView>(R.id.text_hint).text =
-            "语音方案选「跟随语言模型」时复用「语言模型」页里的 Base URL 与 API Key，适合对话与语音同一个服务；" +
-                "选「自定义语音接口」时是独立地址与 Key，不会跟随语言模型（用于对话和语音在不同服务的情况）。" +
-                "注意：VoiceStudio 的 omnivoice 没有默认音色，音色要填档案名（如 DLX）或档案 id，否则会随机。"
+            "「试听」用当前方案合成并播放；「测试」只做一次合成检查，判断接口/鉴权是否可用；「保存」写入本机配置。"
     }
 
     private fun transcribeCloneText() {
@@ -451,20 +451,33 @@ class TtsSettingsActivity : DockActivity() {
     }
 
     /** 只显示当前语音方案用得到的字段。 */
+    /** 方案切换时只显示与该方案相关的参数；底部试听/测试/保存固定不变。 */
     private fun applyProviderVisibility() {
         val current = pickedProvider
         val useApi = current == TtsEngine.PROVIDER_FOLLOW || current == TtsEngine.PROVIDER_AUTO
         groupTtsApi.visibility = if (useApi) View.VISIBLE else View.GONE
         groupVoiceCustom.visibility =
             if (current == TtsEngine.PROVIDER_VOICE_CUSTOM) View.VISIBLE else View.GONE
-        groupYoudao.visibility = when (current) {
-            TtsEngine.PROVIDER_YOUDAO, TtsEngine.PROVIDER_AUTO -> View.VISIBLE
-            else -> View.GONE
+        groupYoudao.visibility =
+            if (current == TtsEngine.PROVIDER_YOUDAO) View.VISIBLE else View.GONE
+
+        providerDesc.text = when (current) {
+            TtsEngine.PROVIDER_FOLLOW -> "复用「语言模型」页里的 Base URL / Key 调 /audio/speech。"
+            TtsEngine.PROVIDER_AUTO -> "先尝试接口 /audio/speech，失败自动回退百度，再回退 Google。"
+            TtsEngine.PROVIDER_VOICE_CUSTOM -> "独立的语音接口地址与 Key，支持上传参考音频做声音克隆。"
+            TtsEngine.PROVIDER_BAIDU -> "百度翻译的免费发音接口，国内可直连，无需任何配置。"
+            TtsEngine.PROVIDER_GOOGLE -> "Google 翻译语音，通常需要代理，无需任何配置。"
+            TtsEngine.PROVIDER_YOUDAO -> "有道真人发音，短单词效果最好，可选美音 / 英音。"
+            else -> ""
         }
 
         val note = when (current) {
-            TtsEngine.PROVIDER_BAIDU -> "百度翻译的免费发音接口，国内可直连，无需接口配置。"
-            TtsEngine.PROVIDER_GOOGLE -> "Google 翻译语音，通常需要代理，无需接口配置。"
+            TtsEngine.PROVIDER_FOLLOW ->
+                if (TtsSettings.llmBaseUrl(this).contains("deepseek", ignoreCase = true)) {
+                    "当前语言模型是 DeepSeek，没有 /audio/speech 接口；建议改用「自动」或「自定义语音接口」。"
+                } else null
+            TtsEngine.PROVIDER_VOICE_CUSTOM ->
+                "VoiceStudio 的 omnivoice 没有默认音色，音色要填档案名（如 DLX）或档案 id，否则会随机。"
             else -> null
         }
         groupNote.text = note.orEmpty()
