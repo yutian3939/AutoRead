@@ -31,6 +31,7 @@ class TtsSettingsActivity : DockActivity() {
     private lateinit var groupYoudao: View
     private lateinit var groupNote: TextView
     private lateinit var providerDesc: TextView
+    private lateinit var previewText: TextInputEditText
 
     private lateinit var voiceCustomBaseUrl: TextInputEditText
     private lateinit var voiceCustomKey: TextInputEditText
@@ -59,6 +60,8 @@ class TtsSettingsActivity : DockActivity() {
     private var previewTrack: AudioTrack? = null
 
     private val providerValues = TtsEngine.PROVIDER_VALUES.drop(1)
+    private val PREVIEW_SENTENCE = "Hello, this is a voice test."
+    private val PREVIEW_WORD = "hello"
     private val providerLabels = TtsEngine.PROVIDER_LABELS.drop(1)
     private var pickedProvider = TtsEngine.PROVIDER_FOLLOW
 
@@ -81,6 +84,7 @@ class TtsSettingsActivity : DockActivity() {
         groupYoudao = findViewById(R.id.group_youdao)
         groupNote = findViewById(R.id.text_group_note)
         providerDesc = findViewById(R.id.text_provider_desc)
+        previewText = findViewById(R.id.input_preview_text)
         voiceCustomBaseUrl = findViewById(R.id.input_voice_custom_base_url)
         voiceCustomKey = findViewById(R.id.input_voice_custom_api_key)
         voiceCustomModel = findViewById(R.id.input_voice_custom_model)
@@ -238,9 +242,8 @@ class TtsSettingsActivity : DockActivity() {
                 Toast.makeText(this, "已停止试听", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val text = findViewById<TextInputEditText>(R.id.input_preview_text)
-                .text?.toString()?.trim().orEmpty()
-                .ifEmpty { "Hello, this is a voice test." }
+            val text = previewText.text?.toString()?.trim().orEmpty()
+                .ifEmpty { if (pickedProvider == TtsEngine.PROVIDER_YOUDAO) PREVIEW_WORD else PREVIEW_SENTENCE }
             val config = currentTtsConfig()
             Toast.makeText(this, "正在合成试听…", Toast.LENGTH_SHORT).show()
             Thread {
@@ -478,10 +481,25 @@ class TtsSettingsActivity : DockActivity() {
                 } else null
             TtsEngine.PROVIDER_VOICE_CUSTOM ->
                 "VoiceStudio 的 omnivoice 没有默认音色，音色要填档案名（如 DLX）或档案 id，否则会随机。"
+            TtsEngine.PROVIDER_YOUDAO ->
+                "有道接口适合单词 / 短词组，长句子可能合成失败或只读出开头，试听建议用单词。"
             else -> null
         }
         groupNote.text = note.orEmpty()
         groupNote.visibility = if (note == null) View.GONE else View.VISIBLE
+
+        applyPreviewSample(current)
+    }
+
+    /** 有道只适合单词：切到有道时把示例句换成单词，切回来再换回句子（用户自己改过的不动）。 */
+    private fun applyPreviewSample(provider: String) {
+        if (!::previewText.isInitialized) return
+        val current = previewText.text?.toString()?.trim().orEmpty()
+        val untouched = current.isEmpty() || current == PREVIEW_SENTENCE || current == PREVIEW_WORD
+        if (!untouched) return
+        previewText.setText(
+            if (provider == TtsEngine.PROVIDER_YOUDAO) PREVIEW_WORD else PREVIEW_SENTENCE
+        )
     }
 
     /** 把用户选的参考音频复制到应用私有目录，避免原文件被移走后失效。 */
