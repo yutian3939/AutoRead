@@ -122,6 +122,13 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:text="页面里写明了对话轮数（如「4 to 6-turn dialogue」）时，以页面要求为准，这里的设置只在页面没写时生效。"
+                android:textAppearance="?attr/textAppearanceBodySmall"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="语音合成（/audio/speech）"
                 android:textAppearance="?attr/textAppearanceTitleMedium" />

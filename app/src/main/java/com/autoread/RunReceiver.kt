@@ -19,6 +19,10 @@ class RunReceiver : BroadcastReceiver() {
                 Log.i("AutoRead.RunReceiver", "RUN dry=$dry max=$max")
                 Runner.start(context.applicationContext, dry, max)
             }
+            ACTION_DIALOGUE -> {
+                Log.i("AutoRead.RunReceiver", "DIALOGUE")
+                DialogueRunner.start(context.applicationContext)
+            }
             ACTION_STOP -> {
                 Log.i("AutoRead.RunReceiver", "STOP")
                 Runner.stop()
@@ -44,5 +48,6 @@ class RunReceiver : BroadcastReceiver() {
         const val ACTION_DUMP = "com.autoread.DUMP"
         const val ACTION_END = "com.autoread.END_PRACTICE"
         const val ACTION_MIC = "com.autoread.MIC_TEST"
+        const val ACTION_DIALOGUE = "com.autoread.DIALOGUE"
     }
 }

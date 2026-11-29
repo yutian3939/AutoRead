@@ -69,7 +69,19 @@ object DialogueRunner {
         )
         val autoSubmit = DialogueSettings.autoSubmit(ctx)
 
-        log("情景对话启动：轮数=$rounds，模型=$model，TTS=${ttsConfig.provider}（${ttsConfig.source}）")
+        log("情景对话启动：轮数=$rounds（页面有要求时以页面为准），模型=$model，TTS=${ttsConfig.provider}（${ttsConfig.source}）")
+
+        // 先尽量提前解析一次页面轮数，保证即使没配 Key 也能在日志里看到判断结果
+        var effectiveRounds = rounds
+        var roundsResolved = false
+        AutoAccessibilityService.instance?.let { s ->
+            val spec = parseRoundsFromPage(readAllTexts(s))
+            if (spec != null) {
+                effectiveRounds = spec
+                roundsResolved = true
+                log("页面写明需要 $spec 轮对话，按页面执行（设置里的 $rounds 轮已忽略）")
+            }
+        }
         if (apiKey.isBlank()) {
             log("未填写 API Key，请在设置里填写")
             finish()
@@ -80,7 +92,9 @@ object DialogueRunner {
             return
         }
 
-        for (round in 1..rounds) {
+        var totalRounds = effectiveRounds
+        var round = 1
+        while (running && round <= totalRounds) {
             if (!running) break
             val svc = waitForService() ?: run {
                 log("无障碍服务未连接")
@@ -96,6 +110,17 @@ object DialogueRunner {
                 log("当前不在学习通页面，停止（请先切到情景对话页）")
                 break
             }
+            // 页面里通常会写明“4 to 6-turn dialogue”这类轮数要求，以页面为准
+            if (!roundsResolved) {
+                roundsResolved = true
+                val spec = parseRoundsFromPage(readAllTexts(svc))
+                if (spec != null) {
+                    totalRounds = spec
+                    log("页面写明需要 $spec 轮对话，按页面执行（设置里的 $rounds 轮已忽略）")
+                } else {
+                    log("页面未写明轮数，按设置 $rounds 轮执行")
+                }
+            }
             if (!waitReadyToSpeak(svc, 30_000)) {
                 log("等待对方回复完成超时，停止")
                 break
@@ -104,6 +129,7 @@ object DialogueRunner {
             if (pageText.isEmpty()) {
                 log("页面没有可读的英文内容")
                 sleep(1000)
+                round++
                 continue
             }
             val userPrompt = buildUserPrompt(pageText)
@@ -142,6 +168,7 @@ object DialogueRunner {
                 log("等待对方回复超时")
             }
             sleep(600)
+            round++
         }
         if (autoSubmit && running) {
             val svc = AutoAccessibilityService.instance
@@ -327,6 +354,49 @@ object DialogueRunner {
     }
 
     // ------------------------------------------------------------ page
+
+    /** 读取整棵树的所有文本（不要求可见），用于解析页面里写明的轮数要求。 */
+    private fun readAllTexts(svc: AutoAccessibilityService): List<String> {
+        val root = svc.rootInActiveWindow ?: return emptyList()
+        val out = ArrayList<String>()
+        collectAllText(root, out)
+        return out
+    }
+
+    private fun collectAllText(node: AccessibilityNodeInfo?, out: MutableList<String>) {
+        if (node == null) return
+        node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        for (i in 0 until node.childCount) collectAllText(node.getChild(i), out)
+    }
+
+    /**
+     * 从页面文本里找“几轮对话”的要求，例如：
+     *   a 4 to 6-turn dialogue / 4-6 turns / 四到六轮对话
+     * 取范围上限（满足要求），找不到返回 null。
+     */
+    private fun parseRoundsFromPage(texts: List<String>): Int? {
+        if (texts.isEmpty()) return null
+        val joined = texts.joinToString(" ").lowercase()
+
+        val range = Regex("(\\d{1,2})\\s*(?:to|and|-|–|~|至|到)\\s*(\\d{1,2})\\s*-?\\s*turn")
+            .find(joined)
+        if (range != null) {
+            val a = range.groupValues[1].toIntOrNull() ?: return null
+            val b = range.groupValues[2].toIntOrNull() ?: return null
+            return maxOf(a, b).coerceIn(1, 20)
+        }
+        val single = Regex("(\\d{1,2})\\s*-?\\s*turns?\\b").find(joined)
+        if (single != null) {
+            return single.groupValues[1].toIntOrNull()?.coerceIn(1, 20)
+        }
+        val cn = Regex("(\\d{1,2})\\s*(?:[~至到-]\\s*(\\d{1,2})\\s*)?轮").find(joined)
+        if (cn != null) {
+            val a = cn.groupValues[1].toIntOrNull() ?: return null
+            val b = cn.groupValues.getOrNull(2)?.toIntOrNull()
+            return (b?.let { maxOf(a, it) } ?: a).coerceIn(1, 20)
+        }
+        return null
+    }
 
     private fun readEnglishTexts(svc: AutoAccessibilityService): List<String> {
         val root = svc.rootInActiveWindow ?: return emptyList()
