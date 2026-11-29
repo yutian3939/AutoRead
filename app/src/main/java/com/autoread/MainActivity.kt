@@ -138,12 +138,6 @@ class MainActivity : DockActivity() {
 
         findViewById<DockBar>(R.id.dock).select(DockBar.Tab.HOME)
 
-        findViewById<MaterialButton>(R.id.btn_refresh).setOnClickListener {
-            refreshStatus()
-            adapter.refresh()
-            toast("已重新检测")
-        }
-
         findViewById<TextView>(R.id.text_build).text =
             "AutoRead · ${AppInfo.buildTag(this)}"
 
