@@ -100,9 +100,19 @@ object MicInjector {
     private fun createInjectionTrack(h: VMicHandle, timeoutMs: Long): AudioTrack? {
         val deadline = System.currentTimeMillis() + timeoutMs
         var attempt = 0
+        var emptyTracks = 0
         while (true) {
             attempt++
             val track = runCatching { h.createManualTrack() }.getOrNull()
+            if (track == null) {
+                // 返回 null 说明客户端权限检查没过（policyReadyToUse=false），
+                // 即 shell 身份没有真正作用到本进程。这种情况重试没用，交给上层重新提权。
+                emptyTracks++
+                if (emptyTracks >= 2) {
+                    Log.e(TAG, "adopted identity not effective (policy not ready), give up early")
+                    return null
+                }
+            }
             if (track != null && track.state == AudioTrack.STATE_INITIALIZED) {
                 Log.i(TAG, "injection track ready after $attempt attempt(s)")
                 return track

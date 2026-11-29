@@ -239,6 +239,10 @@ object DialogueRunner {
         var engineReady = false
         for (attempt in 0 until 2) {
             if (!Elevation.isElevated) {
+                // 上一次运行的 instrumentation 可能还挂着，会让本次 adopt 静默失败：
+                // 先作废旧身份再提权，保证每次都是干净的 adoption。
+                Elevation.invalidate()
+                sleep(400)
                 log(if (attempt == 0) "Shizuku 提权…" else "重新提权…")
                 val ok = kotlinx.coroutines.runBlocking {
                     Elevation.elevate(ctx, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO))
@@ -266,7 +270,7 @@ object DialogueRunner {
             sleep(1500)
         }
         if (!engineReady) {
-            log("虚拟麦启动失败：重新提权后仍无法建立注入轨")
+            log("虚拟麦启动失败：提权未生效，请把 AutoRead 从最近任务划掉后重试")
             return false
         }
         if (AutoAccessibilityService.instance == null) {

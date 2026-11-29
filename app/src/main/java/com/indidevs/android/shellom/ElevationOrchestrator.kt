@@ -82,6 +82,16 @@ internal object ElevationOrchestrator {
     /**
      * Signals that the shell identity is ready.
      */
+    /**
+     * 身份释放后调用：清除“进程已提权”标记，使下一次 [awaitElevation] 重新触发提权。
+     */
+    fun resetElevated() {
+        synchronized(this) {
+            isElevated = false
+            pendingElevation = null
+        }
+    }
+
     fun signalReady() {
         // TODO: look upon it again if true resets are to be supported. Should only complete own.
         synchronized(this) {

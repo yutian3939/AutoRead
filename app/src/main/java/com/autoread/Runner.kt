@@ -225,6 +225,10 @@ object Runner {
     private fun ensureEngine(ctx: Context): Boolean {
         repeat(2) { attempt ->
             if (!Elevation.isElevated) {
+                // 上一次运行的 instrumentation 可能还挂着，会让本次 adopt 静默失败：
+                // 先作废旧身份再提权，保证每次都是干净的 adoption。
+                Elevation.invalidate()
+                sleep(400)
                 log(if (attempt == 0) "未提权，尝试 Shizuku 提权…" else "重新提权…")
                 val ok = kotlinx.coroutines.runBlocking {
                     Elevation.elevate(
@@ -251,7 +255,7 @@ object Runner {
             // 等上一次 instrumentation 完全退出，再重新提权
             sleep(1500)
         }
-        log("虚拟麦启动失败：重新提权后仍无法建立注入轨")
+        log("虚拟麦启动失败：提权未生效，请把 AutoRead 从最近任务划掉后重试")
         return false
     }
 

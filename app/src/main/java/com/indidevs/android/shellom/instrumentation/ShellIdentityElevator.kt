@@ -34,6 +34,8 @@ class ShellIdentityElevator {
     fun elevate() {
         val pid = Process.myPid()
         Log.i(TAG, "Starting instrumentation elevation in PID: $pid")
+        // 允许同一进程内多次提权：复位上一次 release 留下的 latch
+        ElevationRelease.reset()
 
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val args = InstrumentationRegistry.getArguments()
