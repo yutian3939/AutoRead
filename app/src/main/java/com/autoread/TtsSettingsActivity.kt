@@ -309,7 +309,6 @@ class TtsSettingsActivity : DockActivity() {
             TtsSettings.setCloneText(this, cloneTextInput.text?.toString()?.trim().orEmpty())
             TtsSettings.setAccent(this, pickedAccent)
             Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
-            finish()
         }
 
         findViewById<TextView>(R.id.text_hint).text =
