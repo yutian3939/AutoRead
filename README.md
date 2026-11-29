@@ -106,6 +106,10 @@ app
 - 虚拟麦：`AudioRecord(REMOTE_SUBMIX)` + `AudioPolicy` loopback 注入
 - 页面读取：无障碍树按「页码节点」锚定当前轮播页，过滤不可见/移出屏幕节点
 
+## 开发文档
+
+架构说明、调试命令、新增流程指南与机型适配记录见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+
 ## 构建
 
 ```bash
