@@ -7,7 +7,6 @@ import android.graphics.Rect
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONArray
@@ -48,23 +47,35 @@ object DialogueRunner {
     }
 
     private fun loop(ctx: Context) {
-        val baseUrl = DialogueSettings.baseUrl(ctx)
-        val apiKey = DialogueSettings.apiKey(ctx)
-        var model = DialogueSettings.model(ctx)
+        val chat = TtsSettings.chatConfigFor(
+            ctx,
+            DialogueSettings.baseUrl(ctx),
+            DialogueSettings.apiKey(ctx),
+            DialogueSettings.model(ctx)
+        )
+        val baseUrl = chat.baseUrl
+        val apiKey = chat.apiKey
+        var model = chat.model
         if (baseUrl.contains("deepseek", ignoreCase = true) &&
-            model == DialogueSettings.DEFAULT_MODEL
+            model == TtsSettings.DEFAULT_CHAT_MODEL
         ) {
             model = "deepseek-chat"
             log("检测到 DeepSeek 接口，模型自动改用 deepseek-chat")
         }
+        log("对话接口：${chat.source}，模型=$model")
         val systemPrompt = DialogueSettings.prompt(ctx)
         val rounds = DialogueSettings.rounds(ctx)
-        val ttsModel = DialogueSettings.ttsModel(ctx)
-        val voice = DialogueSettings.voice(ctx)
-        val ttsProvider = DialogueSettings.ttsProvider(ctx)
+        val ttsConfig = TtsEngine.resolve(
+            ctx,
+            DialogueSettings.ttsProvider(ctx),
+            DialogueSettings.baseUrl(ctx),
+            DialogueSettings.apiKey(ctx),
+            DialogueSettings.ttsModel(ctx),
+            DialogueSettings.voice(ctx)
+        )
         val autoSubmit = DialogueSettings.autoSubmit(ctx)
 
-        log("情景对话启动：轮数=$rounds，模型=$model，TTS=$ttsModel/$voice")
+        log("情景对话启动：轮数=$rounds，模型=$model，TTS=${ttsConfig.provider}（${ttsConfig.source}）")
         if (apiKey.isBlank()) {
             log("未填写 API Key，请在设置里填写")
             finish()
@@ -110,7 +121,7 @@ object DialogueRunner {
             }
             log("AI 回复：$reply")
 
-            var pcm = synth(reply, ttsProvider, baseUrl, apiKey, ttsModel, voice)
+            val pcm = TtsEngine.synthesize(ctx, reply, ttsConfig)
             if (pcm == null || pcm.isEmpty()) {
                 log("TTS 失败（当前方案不可用，可在设置里换方案）")
                 break
@@ -501,170 +512,6 @@ object DialogueRunner {
     }.getOrElse {
         log("chat 请求失败：${it.message}")
         null
-    }
-
-    private fun requestTts(
-        baseUrl: String,
-        apiKey: String,
-        model: String,
-        voice: String,
-        text: String
-    ): ShortArray? = runCatching {
-        val url = URL(endpoint(baseUrl, "audio/speech"))
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000
-            readTimeout = 30000
-            requestMethod = "POST"
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Authorization", "Bearer $apiKey")
-        }
-        val body = JSONObject()
-            .put("model", model)
-            .put("input", text)
-            .put("voice", voice)
-            .put("response_format", "mp3")
-            .toString()
-        conn.outputStream.use { it.write(body.toByteArray()) }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-            log("tts 接口 HTTP $code：${err.take(160)}")
-            return null
-        }
-        val bytes = conn.inputStream.use { it.readBytes() }
-        val file = File(System.getProperty("java.io.tmpdir"), "tts_${System.currentTimeMillis()}.mp3")
-        file.writeBytes(bytes)
-        val pcm = Pronouncer.decodeFileToPcm48k(file)
-        runCatching { file.delete() }
-        pcm
-    }.getOrElse {
-        log("tts 请求失败：${it.message}")
-        null
-    }
-
-    private fun synth(
-        text: String,
-        provider: String,
-        baseUrl: String,
-        apiKey: String,
-        ttsModel: String,
-        voice: String
-    ): ShortArray? {
-        return when (provider) {
-            "api" -> {
-                log("TTS 方案：接口 /audio/speech")
-                requestTts(baseUrl, apiKey, ttsModel, voice, text)
-            }
-            "baidu" -> {
-                log("TTS 方案：百度翻译（免费）")
-                baiduTts(text)
-            }
-            "google" -> {
-                log("TTS 方案：Google 翻译")
-                googleTts(text)
-            }
-            else -> {
-                log("TTS 方案：自动")
-                requestTts(baseUrl, apiKey, ttsModel, voice, text)
-                    ?: baiduTts(text)
-                    ?: googleTts(text)
-            }
-        }
-    }
-
-    /** 百度翻译免费 TTS，国内可直连。 */
-    private fun baiduTts(text: String): ShortArray? = runCatching {
-        val chunks = splitForTts(text)
-        val result = ArrayList<ShortArray>()
-        for (chunk in chunks) {
-            val q = java.net.URLEncoder.encode(chunk, "UTF-8")
-            val url = URL("https://fanyi.baidu.com/gettts?lan=en&text=$q&spd=3&source=web")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 20000
-                setRequestProperty("User-Agent", "Mozilla/5.0")
-            }
-            if (conn.responseCode !in 200..299) {
-                log("百度 TTS HTTP ${conn.responseCode}")
-                return null
-            }
-            val bytes = conn.inputStream.use { it.readBytes() }
-            val file = File(System.getProperty("java.io.tmpdir"), "btts_${System.currentTimeMillis()}.mp3")
-            file.writeBytes(bytes)
-            val pcm = Pronouncer.decodeFileToPcm48k(file)
-            runCatching { file.delete() }
-            result.add(pcm)
-        }
-        if (result.isEmpty()) return null
-        val total = result.sumOf { it.size }
-        val out = ShortArray(total)
-        var pos = 0
-        for (part in result) {
-            System.arraycopy(part, 0, out, pos, part.size)
-            pos += part.size
-        }
-        out
-    }.getOrElse {
-        log("百度 TTS 失败：${it.message}")
-        null
-    }
-
-    /** 无 key 的兜底 TTS：Google 翻译语音，按句切分后拼接。 */
-    private fun googleTts(text: String): ShortArray? = runCatching {
-        val chunks = splitForTts(text)
-        val result = ArrayList<ShortArray>()
-        for (chunk in chunks) {
-            val q = java.net.URLEncoder.encode(chunk, "UTF-8")
-            val url = URL("https://translate.google.com/translate_tts?ie=UTF-8&q=$q&tl=en&client=tw-ob")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 20000
-                setRequestProperty("User-Agent", "Mozilla/5.0")
-            }
-            if (conn.responseCode !in 200..299) {
-                log("google tts HTTP ${conn.responseCode}")
-                return null
-            }
-            val bytes = conn.inputStream.use { it.readBytes() }
-            val file = File(System.getProperty("java.io.tmpdir"), "gtts_${System.currentTimeMillis()}.mp3")
-            file.writeBytes(bytes)
-            val pcm = Pronouncer.decodeFileToPcm48k(file)
-            runCatching { file.delete() }
-            result.add(pcm)
-        }
-        if (result.isEmpty()) return null
-        val total = result.sumOf { it.size }
-        val out = ShortArray(total)
-        var pos = 0
-        for (part in result) {
-            System.arraycopy(part, 0, out, pos, part.size)
-            pos += part.size
-        }
-        out
-    }.getOrElse {
-        log("google tts 失败：${it.message}")
-        null
-    }
-
-    private fun splitForTts(text: String): List<String> {
-        val sentences = text.split(Regex("""(?<=[.!?])\s+"""))
-        val chunks = ArrayList<String>()
-        val sb = StringBuilder()
-        for (sentence in sentences) {
-            if (sb.isNotEmpty() && sb.length + sentence.length > 150) {
-                chunks.add(sb.toString())
-                sb.setLength(0)
-            }
-            if (sentence.length > 150) {
-                chunks.add(sentence.take(150))
-            } else {
-                if (sb.isNotEmpty()) sb.append(' ')
-                sb.append(sentence)
-            }
-        }
-        if (sb.isNotEmpty()) chunks.add(sb.toString())
-        return if (chunks.isEmpty()) listOf(text.take(150)) else chunks
     }
 
     // ------------------------------------------------------------ gesture

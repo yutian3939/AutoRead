@@ -225,6 +225,14 @@
                 android:text="显示悬浮窗" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/btn_tts_settings"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="模型配置（语言 / 语音）" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_refresh"
                 style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="match_parent"

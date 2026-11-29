@@ -137,6 +137,10 @@ class MainActivity : AppCompatActivity() {
             toast("悬浮窗已启动")
         }
 
+        findViewById<MaterialButton>(R.id.btn_tts_settings).setOnClickListener {
+            startActivity(Intent(this, TtsSettingsActivity::class.java))
+        }
+
         findViewById<MaterialButton>(R.id.btn_refresh).setOnClickListener {
             refreshStatus()
             adapter.refresh()

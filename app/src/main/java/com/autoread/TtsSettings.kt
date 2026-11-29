@@ -1,0 +1,304 @@
+package com.autoread
+
+import android.content.Context
+
+/**
+ * 全局模型配置：
+ * - 语言模型（对话 /chat/completions）：Base URL、API Key、对话模型
+ * - 语音模型（TTS）：方案（默认「跟随语言模型」，即复用同一套 Base URL / Key）+ 语音模型、音色、克隆
+ *
+ * 各功能页里留空即跟随这里，填了才以功能自己的为准。
+ */
+object TtsSettings {
+    private const val PREFS = "autoread_tts_global"
+    private const val KEY_PROVIDER = "provider"
+    private const val KEY_ACCENT = "accent"
+
+    private const val KEY_LLM_BASE_URL = "llm_base_url"
+    private const val KEY_LLM_API_KEY = "llm_api_key"
+    private const val KEY_LLM_CHAT_MODEL = "llm_chat_model"
+
+    private const val KEY_TTS_MODEL = "tts_model"
+    private const val KEY_TTS_VOICE = "tts_voice"
+
+    private const val KEY_VOICE_CUSTOM_BASE_URL = "voice_custom_base_url"
+    private const val KEY_VOICE_CUSTOM_API_KEY = "voice_custom_api_key"
+    private const val KEY_VOICE_CUSTOM_MODEL = "voice_custom_model"
+    private const val KEY_VOICE_CUSTOM_VOICE = "voice_custom_voice"
+    private const val KEY_CLONE_MODE = "clone_mode"
+    private const val KEY_CLONE_PROFILE_ID = "clone_profile_id"
+
+    private const val KEY_CLONE_ENABLED = "clone_enabled"
+    private const val KEY_CLONE_AUDIO = "clone_audio"
+    private const val KEY_CLONE_TEXT = "clone_text"
+
+    // 早期版本把 OpenAI 与通用接口分成两套，这里做一次读取回退，避免旧值丢失
+    private const val LEGACY_CUSTOM_BASE_URL = "custom_base_url"
+    private const val LEGACY_CUSTOM_API_KEY = "custom_api_key"
+    private const val LEGACY_CUSTOM_CHAT_MODEL = "custom_chat_model"
+    private const val LEGACY_CUSTOM_MODEL = "custom_model"
+    private const val LEGACY_CUSTOM_VOICE = "custom_voice"
+    private const val LEGACY_OPENAI_BASE_URL = "openai_base_url"
+    private const val LEGACY_OPENAI_API_KEY = "openai_api_key"
+    private const val LEGACY_OPENAI_CHAT_MODEL = "openai_chat_model"
+    private const val LEGACY_OPENAI_MODEL = "openai_model"
+    private const val LEGACY_OPENAI_VOICE = "openai_voice"
+
+    const val DEFAULT_BASE_URL = ""
+    const val DEFAULT_CHAT_MODEL = "gpt-4o-mini"
+    const val DEFAULT_TTS_MODEL = "tts-1"
+    const val DEFAULT_VOICE = "alloy"
+    const val ACCENT_US = 2
+    const val ACCENT_UK = 1
+
+    /** 对话模型配置：Base URL / Key 与语音共用。 */
+    data class ChatConfig(val baseUrl: String, val apiKey: String, val model: String, val source: String)
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun firstNonBlank(context: Context, vararg keys: String): String {
+        val p = prefs(context)
+        for (key in keys) {
+            val value = p.getString(key, null)
+            if (!value.isNullOrBlank()) return value
+        }
+        return ""
+    }
+
+    fun provider(context: Context): String =
+        prefs(context).getString(KEY_PROVIDER, TtsEngine.PROVIDER_FOLLOW)
+            ?: TtsEngine.PROVIDER_FOLLOW
+
+    fun setProvider(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_PROVIDER, value).apply()
+    }
+
+    fun accent(context: Context): Int = prefs(context).getInt(KEY_ACCENT, ACCENT_US)
+
+    fun setAccent(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_ACCENT, value).apply()
+    }
+
+    // ------------------------------------------------------------ 语言模型
+
+    fun llmBaseUrl(context: Context): String = TtsEngine.normalizeBaseUrl(
+        firstNonBlank(
+            context,
+            KEY_LLM_BASE_URL,
+            LEGACY_CUSTOM_BASE_URL,
+            LEGACY_OPENAI_BASE_URL
+        )
+    )
+
+    fun setLlmBaseUrl(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_LLM_BASE_URL, TtsEngine.normalizeBaseUrl(value)).apply()
+    }
+
+    fun llmApiKey(context: Context): String = firstNonBlank(
+        context,
+        KEY_LLM_API_KEY,
+        LEGACY_CUSTOM_API_KEY,
+        LEGACY_OPENAI_API_KEY
+    )
+
+    fun setLlmApiKey(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_LLM_API_KEY, value).apply()
+    }
+
+    fun llmChatModel(context: Context): String = firstNonBlank(
+        context,
+        KEY_LLM_CHAT_MODEL,
+        LEGACY_CUSTOM_CHAT_MODEL,
+        LEGACY_OPENAI_CHAT_MODEL
+    ).ifEmpty { DEFAULT_CHAT_MODEL }
+
+    fun setLlmChatModel(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_LLM_CHAT_MODEL, value).apply()
+    }
+
+    // ------------------------------------------------------------ 语音模型
+
+    fun ttsModel(context: Context): String = firstNonBlank(
+        context,
+        KEY_TTS_MODEL,
+        LEGACY_CUSTOM_MODEL,
+        LEGACY_OPENAI_MODEL
+    ).ifEmpty { DEFAULT_TTS_MODEL }
+
+    fun setTtsModel(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_TTS_MODEL, value).apply()
+    }
+
+    fun ttsVoice(context: Context): String = firstNonBlank(
+        context,
+        KEY_TTS_VOICE,
+        LEGACY_CUSTOM_VOICE,
+        LEGACY_OPENAI_VOICE
+    ).ifEmpty { DEFAULT_VOICE }
+
+    fun setTtsVoice(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_TTS_VOICE, value).apply()
+    }
+
+    // ------------------------------------------------------------ 自定义语音接口（含克隆）
+
+    /** 留空则复用语言模型的 Base URL，手机上只需填一次地址。 */
+    fun voiceCustomBaseUrl(context: Context): String {
+        val own = TtsEngine.normalizeBaseUrl(
+            firstNonBlank(context, KEY_VOICE_CUSTOM_BASE_URL, LEGACY_CUSTOM_BASE_URL)
+        )
+        return own.ifEmpty { llmBaseUrl(context) }
+    }
+
+    fun setVoiceCustomBaseUrl(context: Context, value: String) {
+        prefs(context).edit()
+            .putString(KEY_VOICE_CUSTOM_BASE_URL, TtsEngine.normalizeBaseUrl(value)).apply()
+    }
+
+    /** 留空则复用语言模型的 API Key。 */
+    fun voiceCustomApiKey(context: Context): String {
+        val own = firstNonBlank(context, KEY_VOICE_CUSTOM_API_KEY, LEGACY_CUSTOM_API_KEY)
+        return own.ifEmpty { llmApiKey(context) }
+    }
+
+    fun setVoiceCustomApiKey(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_VOICE_CUSTOM_API_KEY, value).apply()
+    }
+
+    fun voiceCustomModel(context: Context): String = firstNonBlank(
+        context,
+        KEY_VOICE_CUSTOM_MODEL,
+        LEGACY_CUSTOM_MODEL
+    ).ifEmpty { DEFAULT_TTS_MODEL }
+
+    fun setVoiceCustomModel(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_VOICE_CUSTOM_MODEL, value).apply()
+    }
+
+    fun voiceCustomVoice(context: Context): String = firstNonBlank(
+        context,
+        KEY_VOICE_CUSTOM_VOICE,
+        LEGACY_CUSTOM_VOICE
+    ).ifEmpty { DEFAULT_VOICE }
+
+    fun setVoiceCustomVoice(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_VOICE_CUSTOM_VOICE, value).apply()
+    }
+
+    /** 克隆方式：profile（先上传建档再用 id，VoiceStudio 用这条）或 request（随请求带 ref_audio）。 */
+    fun cloneMode(context: Context): String =
+        prefs(context).getString(KEY_CLONE_MODE, TtsEngine.CLONE_MODE_PROFILE)
+            ?: TtsEngine.CLONE_MODE_PROFILE
+
+    fun setCloneMode(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_CLONE_MODE, value).apply()
+    }
+
+    fun cloneProfileId(context: Context): String =
+        prefs(context).getString(KEY_CLONE_PROFILE_ID, "") ?: ""
+
+    fun setCloneProfileId(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_CLONE_PROFILE_ID, value).apply()
+    }
+
+    // ------------------------------------------------------------ 语音克隆
+
+    fun cloneEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_CLONE_ENABLED, false)
+
+    fun setCloneEnabled(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CLONE_ENABLED, value).apply()
+    }
+
+    fun cloneAudioPath(context: Context): String =
+        prefs(context).getString(KEY_CLONE_AUDIO, "") ?: ""
+
+    fun setCloneAudioPath(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_CLONE_AUDIO, value).apply()
+    }
+
+    fun cloneText(context: Context): String =
+        prefs(context).getString(KEY_CLONE_TEXT, "") ?: ""
+
+    fun setCloneText(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_CLONE_TEXT, value).apply()
+    }
+
+    fun cloneAudioFile(context: Context): java.io.File? {
+        val path = cloneAudioPath(context)
+        if (path.isBlank()) return null
+        val file = java.io.File(path)
+        return if (file.exists() && file.length() > 0) file else null
+    }
+
+    // ------------------------------------------------------------ 解析
+
+    /** 取某个 TTS 方案的全局字段；「跟随语言模型」复用语言模型的 Base URL / Key。 */
+    fun configFor(context: Context, provider: String): TtsEngine.Config {
+        val accent = accent(context)
+        val cloneAudio = if (cloneEnabled(context)) cloneAudioPath(context) else ""
+        val cloneText = cloneText(context)
+        val baseUrl = llmBaseUrl(context)
+        val apiKey = llmApiKey(context)
+        val model = ttsModel(context)
+        val voice = ttsVoice(context)
+        return when (provider) {
+            TtsEngine.PROVIDER_FOLLOW, TtsEngine.PROVIDER_AUTO -> TtsEngine.Config(
+                provider = provider,
+                baseUrl = baseUrl,
+                apiKey = apiKey,
+                model = model,
+                voice = voice,
+                accent = accent
+            )
+            // 只有自定义语音接口支持声音克隆
+            TtsEngine.PROVIDER_VOICE_CUSTOM -> TtsEngine.Config(
+                provider = provider,
+                baseUrl = voiceCustomBaseUrl(context),
+                apiKey = voiceCustomApiKey(context),
+                model = voiceCustomModel(context),
+                voice = voiceCustomVoice(context),
+                accent = accent,
+                cloneAudio = cloneAudio,
+                cloneText = cloneText,
+                cloneMode = cloneMode(context),
+                cloneProfileId = cloneProfileId(context)
+            )
+            else -> TtsEngine.Config(
+                provider = provider,
+                baseUrl = "",
+                apiKey = "",
+                model = "",
+                voice = "",
+                accent = accent
+            )
+        }
+    }
+
+    /**
+     * 对话模型配置：默认用全局语言模型字段，
+     * 功能页里填了值就用功能自己的，留空回落到全局。
+     */
+    fun chatConfigFor(
+        context: Context,
+        overrideBaseUrl: String?,
+        overrideApiKey: String?,
+        overrideModel: String?
+    ): ChatConfig {
+        val globalBase = llmBaseUrl(context)
+        val globalKey = llmApiKey(context)
+        val globalModel = llmChatModel(context)
+
+        val base = overrideBaseUrl?.trim().orEmpty()
+        val key = overrideApiKey?.trim().orEmpty()
+        val model = overrideModel?.trim().orEmpty()
+        val independent = base.isNotEmpty() || key.isNotEmpty() || model.isNotEmpty()
+        return ChatConfig(
+            baseUrl = base.ifEmpty { globalBase },
+            apiKey = key.ifEmpty { globalKey },
+            model = model.ifEmpty { globalModel },
+            source = if (independent) "功能独立配置" else "全局配置"
+        )
+    }
+}

@@ -38,7 +38,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:hint="Base URL（例如 https://api.openai.com/v1）"
+                android:hint="Base URL（留空跟随全局语音设置）"
                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox">
 
                 <com.google.android.material.textfield.TextInputEditText
@@ -53,7 +53,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:hint="API Key"
+                android:hint="API Key（留空跟随全局设置）"
                 app:endIconMode="password_toggle"
                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox">
 
@@ -69,7 +69,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:hint="模型（例如 gpt-4o-mini）"
+                android:hint="对话模型（留空跟随全局设置）"
                 style="@style/Widget.Material3.TextInputLayout.OutlinedBox">
 
                 <com.google.android.material.textfield.TextInputEditText

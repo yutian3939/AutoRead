@@ -6,6 +6,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
 
 class SettingsActivity : AppCompatActivity() {
 
@@ -25,6 +26,17 @@ class SettingsActivity : AppCompatActivity() {
         }
         findViewById<TextView>(R.id.task_title).text = task.title
         findViewById<TextView>(R.id.task_desc).text = task.description
+
+        val provider = findViewById<MaterialAutoCompleteTextView>(R.id.input_tts_provider)
+        val providerValues = TtsEngine.PROVIDER_VALUES
+        val providerLabels = TtsEngine.PROVIDER_LABELS
+        provider.setSimpleItems(providerLabels.toTypedArray())
+        val providerIndex = providerValues.indexOf(TaskSettings.wordTtsProvider(this)).coerceAtLeast(0)
+        provider.setText(providerLabels[providerIndex], false)
+        provider.setOnItemClickListener { _, _, position, _ ->
+            TaskSettings.setWordTtsProvider(this, providerValues[position])
+            updateHint()
+        }
 
         val valueText = findViewById<TextView>(R.id.text_score_value)
         val slider = findViewById<Slider>(R.id.slider_score)
