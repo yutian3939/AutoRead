@@ -17,10 +17,29 @@ android {
         versionName = "1.0.0"
     }
 
+    signingConfigs {
+        // 仓库内置的开发签名：所有贡献者构建出的 APK 使用同一签名，可互相覆盖安装。
+        // 仅用于开发/体验；公开仓库中的密钥不具保密性，请勿用于正式发布或商店分发。
+        create("sharedDebug") {
+            val keystore = rootProject.file("app/autoread-debug.keystore")
+            if (!keystore.exists()) {
+                throw GradleException(
+                    "缺少共享调试签名：${keystore.absolutePath}\n" +
+                        "该文件随仓库提供，请确认已完整检出（git checkout -- app/autoread-debug.keystore）。"
+                )
+            }
+            storeFile = keystore
+            storePassword = "autoread"
+            keyAlias = "autoread"
+            keyPassword = "autoread"
+        }
+    }
+
     buildTypes {
         debug {
             isDebuggable = true
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("sharedDebug")
         }
         release {
             // am instrument 要求目标包 debuggable，本工具只在个人设备使用

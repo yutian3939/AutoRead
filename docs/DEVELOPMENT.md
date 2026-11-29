@@ -79,7 +79,15 @@ Shizuku 已授权
 
 - `readPage()` 只取 `isVisibleToUser` 且完整在屏幕内的节点
 - 用页码节点（`x/19`）作为锚点，只保留水平中心在锚点 ±90px 内的节点
-- `waitAdvance()` 用 50ms 轮询页码，辅以每 300ms 点击空白处刷新 WebView 树
+- `waitAdvance()` 用 50ms 轮询页码，辅以每 300ms 一次小幅上下拖拽刷新 WebView 树
+- 学习通自动翻页后无障碍树会滞后一页（轻点不刷新、拖拽才会重算），因此每轮读页都用
+  `readPageFresh()` 先刷新再读，否则会把上一个单词当成当前词朗读
+- 等待自动翻页只在学习通处于前台时计时：页面切到后台时 WebView 的定时器会被系统暂停，
+  此时暂停计时并提示切回，避免误判「30 秒未翻页」
+- 刷新用的拖拽落点必须避开 AutoRead 悬浮窗（`svc.windows` 里属于本包名的窗口）：
+  拖拽落在悬浮窗上时 WebView 收不到 scroll 事件，树不会刷新，表现为“读到上一个词 / 检测不到翻页”
+- 底部操作条按「最靠下的匹配节点」取：失败时学习通会弹「发音不清晰，请再读一遍」提示，
+  文本同样含「再读一遍」，按树顺序取第一个会按到提示条上，导致重读没点到真正的按钮
 - 翻页优先点击 `desc='Next slide'` 箭头，失败再滑动；滑过头用 `Previous slide` 修正
 
 ### 3.4 日志
@@ -114,6 +122,33 @@ adb shell settings put secure enabled_accessibility_services \
 adb shell settings put secure accessibility_enabled 1
 ```
 
+### 4.1 签名与覆盖安装
+
+Android 默认的 debug 签名（`~/.android/debug.keystore`）**每台电脑都不同**，所以别人构建的 APK 无法覆盖安装你手机上的版本，会报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。
+
+为了让所有贡献者构建的 APK 互相兼容，仓库内置了一个开发签名：
+
+```
+app/autoread-debug.keystore
+alias: autoread
+storePassword / keyPassword: autoread
+```
+
+`app/build.gradle.kts` 在检测到该文件时会自动用它给 debug 包签名，因此：
+
+- 任何人 clone 后直接 `assembleDebug`，产出的 APK 证书都一致（SHA-256 `f387279d...`）
+- 可以互相覆盖安装，不需要每次卸载
+
+注意：
+
+- 这是**公开的开发密钥**，仅用于调试/体验，不要用于商店或正式分发
+- 如果你之前装过用旧签名（你自己的 debug key）打的 APK（包括 GitHub v1.0.0 Release），第一次切换到新签名时需要先卸载一次：
+
+```bash
+adb uninstall com.autoread
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
 ## 5. 调试命令
 
 ```bash
@@ -125,6 +160,9 @@ adb shell am broadcast -n com.autoread/.RunReceiver -a com.autoread.STOP
 
 # dump 无障碍树（含 text/desc/clickable/bounds）
 adb shell am broadcast -n com.autoread/.RunReceiver -a com.autoread.DUMP
+
+# 触发虚拟麦自检（提权 → 部署 → 播 1.5s 测试音，无需点界面）
+adb shell am broadcast -n com.autoread/.RunReceiver -a com.autoread.MIC_TEST
 
 # 只测试「结束练习 + 二次确认」
 adb shell am broadcast -n com.autoread/.RunReceiver -a com.autoread.END_PRACTICE
@@ -217,16 +255,37 @@ object MyTask : AutomationTask {
 
 ## 9. 已知限制与机型差异
 
-### 9.1 虚拟麦克风的系统限制
+### 9.1 虚拟麦克风在 Android 16 上的限制（2026-11 实测结论）
 
-- **Android 13（如 Redmi K60）**：应用内 adopt shell 身份即可正常建轨，已验证可用
-- **Android 16 / HyperOS（如 Redmi M511CD）**：策略可以注册成功，但创建注入轨道时被原生层拒绝：
+- **Android 13/14/15**：`getOutputForAttr` 不校验 `AudioAttributes.tags`，注入轨可直接创建。
+- **Android 16 起**，`AudioPolicyService::getOutputForAttr` 新增了针对**带 tag 轨道**的 uid 级权限检查：
 
+```cpp
+// frameworks/av/services/audiopolicy/service/AudioPolicyInterfaceImpl.cpp
+if (strlen(attr.tags) != 0) {            // 注入轨由 AudioPolicy.createAudioTrackSource 打上 addr= 标签
+    const bool ok = audioserver_permissions() ? (
+        CHECK_PERM(MODIFY_AUDIO_SETTINGS_PRIVILEGED, attributionSource.uid) ||
+        CHECK_PERM(MODIFY_AUDIO_ROUTING, attributionSource.uid) || ...)
+        : (modifyAudioSettingsPrivilegedAllowed(...) || modifyAudioRoutingAllowed(...) || ...);
+    if (!ok) { ALOGE("%s: permission denied: audio attributes tags not allowed for uid %d pid %d"); }
+}
 ```
-getOutputForAttr: permission denied: audio attributes tags not allowed for uid <app uid>
-```
 
-已排除的因素：声道（mono/stereo）、采样率、preset 列表、`MIX_ROLE_INJECTOR`（逆向 VirtuMic 确认字节码一致）、包名伪装、targetSdk、manifest 声明音频权限。同一台设备上 VirtuMic 可以正常注入，因此该限制与厂商对应用身份的校验有关，应用层无法绕过。
+该权限是 signature|privileged，普通安装无法由 uid 持有，`pm grant` 会被拒
+（`Permission ... is managed by role`）。
+
+- **为什么 VirtuMic 在无 root 的 Android 16 上能用**：它同样走 shellom 提权，但提权完成到
+  创建注入轨之间隔了数秒；实测 `adoptShellPermissionIdentity` 对 audioserver 一侧的**生效是
+  异步的**（约 20ms 失败、200ms 后成功），建轨过早会被打回。VirtuMic 因为时序宽松而“碰巧”可用。
+- **不能靠去掉 tag 绕过**：`MIX_ROLE_INJECTOR` 在框架里等于 `MIX_TYPE_RECORDERS`
+  （`AudioMixingRule.java`），`AudioPolicyMix::mixMatch` 对 RECORDERS 只认 `addr=` 标签匹配，
+  去掉标签会得到 `no policy mix found for usage AUDIO_USAGE_VIRTUAL_SOURCE`。
+
+**修复（已实现）**：`MicInjector.start()` 部署 policy 后不直接建轨，而是在 8 秒内每 200ms
+重试 `createManualTrack()`，直到 `AudioTrack.state == STATE_INITIALIZED`。
+实测第一次尝试在提权后 20ms 内仍被拒，第二次（+200ms）即成功。
+
+> 若将来身份一直不生效（例如提权失败），8 秒后会报“注入轨创建失败（等待 shell 身份生效超时）”。
 
 ### 9.2 无障碍依赖
 

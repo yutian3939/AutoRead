@@ -20,6 +20,7 @@ import android.view.accessibility.AccessibilityNodeInfo
  */
 object Runner {
     private const val TAG = "AutoRead.Runner"
+    private const val CHAOXING_PACKAGE = "com.chaoxing.mobile"
     private const val DEFAULT_MIN_SCORE = 80.0
 
     @Volatile
@@ -121,7 +122,8 @@ object Runner {
                 continue
             }
 
-            var page = readPage(svc)
+            // 自动翻页后 WebView 无障碍树会滞后一页，先刷新再读，否则会读到上一个单词
+            var page = readPageFresh(svc)
             if (page.word == null) {
                 sleep(600)
                 continue
@@ -503,13 +505,39 @@ object Runner {
 
     private fun waitAdvance(svc: AutoAccessibilityService, oldIndex: Int, timeoutMs: Long): Boolean {
         val start = System.currentTimeMillis()
-        val deadline = start + timeoutMs
         var lastNudge = 0L
-        while (System.currentTimeMillis() < deadline && running) {
+        var pausedMs = 0L
+        var awayLogged = false
+        var lastFgCheck = 0L
+        var chaoxingVisible = true
+        while (running) {
             // 50ms 快轮询，只解析页码；WebView 无障碍树不会自己刷新，
-            // 所以每 300ms 在空白处轻点一下促使它更新
+            // 所以每 300ms 在空白处拖拽一下促使它更新
             sleep(50)
             val now = System.currentTimeMillis()
+            // 学习通的自动翻页靠 WebView 里的定时器，页面不在前台时会被系统暂停。
+            // 此时不计入等待时间，避免“明明没翻页却等到超时”。
+            if (now - lastFgCheck > 500) {
+                lastFgCheck = now
+                // 用窗口列表判断学习通是否还在屏幕上：悬浮窗是 AutoRead 的窗口，
+                // 但它不是全屏、也不会让学习通消失，因此不能只看 rootInActiveWindow。
+                chaoxingVisible = svc.windows.any { win ->
+                    runCatching { win.root?.packageName?.toString() }.getOrNull() == CHAOXING_PACKAGE
+                }
+            }
+            if (!chaoxingVisible) {
+                pausedMs += 50
+                if (!awayLogged) {
+                    awayLogged = true
+                    log("学习通不在前台，暂停翻页计时，切回后继续等待")
+                }
+                continue
+            }
+            if (awayLogged) {
+                awayLogged = false
+                log("已回到学习通，继续等待翻页")
+            }
+            if (now - start - pausedMs > timeoutMs) return false
             if (now - lastNudge > 300) {
                 nudgeRefresh(svc)
                 lastNudge = now
@@ -525,7 +553,8 @@ object Runner {
                 }
             }
         }
-        return false
+        val finalIdx = readProgressIndex(svc)
+        return finalIdx > 0 && finalIdx != oldIndex
     }
 
     /** 轻量读取页码：只遍历文本节点找 "x/y"。 */
@@ -587,9 +616,15 @@ object Runner {
                 t.none { it in IPA }
         }.sortedByDescending { it.second.width() }
 
-        val button = entries.firstOrNull {
-            it.first.contains("长按说话") || it.first == "按住说话" || it.first.contains("再读一遍")
-        }?.second
+        // 取屏幕最靠下的那一个。失败时学习通会弹出「发音不清晰，请再读一遍」之类的提示，
+        // 文本同样包含「再读一遍」，按树顺序取第一个会按到提示条上（实测 y≈1855），
+        // 真正的操作条在底部（y≈2359）。
+        val button = entries
+            .filter { (t, _) ->
+                t.contains("长按说话") || t == "按住说话" || t.contains("再读一遍")
+            }
+            .maxByOrNull { (_, r) -> r.centerY() }
+            ?.second
 
         val attempt = texts.firstNotNullOfOrNull {
             Regex("第\\s*(\\d+)\\s*遍").find(it)?.groupValues?.get(1)?.toIntOrNull()
@@ -744,13 +779,46 @@ object Runner {
         swipe(svc, mx * 0.28f, my * 0.45f, mx * 0.83f, my * 0.45f)
     }
 
-    /** 在页面左侧空白处轻点一下：不触发业务，只促使 WebView 刷新无障碍树。 */
+    /**
+     * 促使 WebView 重新计算无障碍节点坐标。
+     *
+     * 学习通用 JS 自动翻页后，画面已经切到下一词，但无障碍树仍停留在上一页的坐标上；
+     * 实测轻点不会触发重算，需要一次小幅拖拽。这里上下往返拖拽，净位移为 0。
+     */
     private fun nudgeRefresh(svc: AutoAccessibilityService) {
+        val (x, y) = freeGesturePoint(svc)
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x, y - 40f)
+            lineTo(x, y)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 160)
+        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    /**
+     * 选一个没有被 AutoRead 悬浮窗盖住的落点。
+     *
+     * 悬浮窗和 WebView 是不同窗口：拖拽落在悬浮窗上时，WebView 收不到 scroll 事件，
+     * 无障碍树就不会刷新，于是既读不到新词，也检测不到自动翻页。
+     */
+    private fun freeGesturePoint(svc: AutoAccessibilityService): Pair<Float, Float> {
         val w = svc.resources.displayMetrics.widthPixels
         val h = svc.resources.displayMetrics.heightPixels
-        val path = Path().apply { moveTo(w * 0.02f, h * 0.25f) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
-        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        val overlays = svc.windows.mapNotNull { win ->
+            val pkg = runCatching { win.root?.packageName?.toString() }.getOrNull()
+            if (pkg == svc.packageName) {
+                android.graphics.Rect().also { win.getBoundsInScreen(it) }
+            } else null
+        }
+        for (fy in floatArrayOf(0.72f, 0.80f, 0.30f, 0.20f)) {
+            for (fx in floatArrayOf(0.5f, 0.25f, 0.75f)) {
+                val x = w * fx
+                val y = h * fy
+                if (overlays.none { it.contains(x.toInt(), y.toInt()) }) return x to y
+            }
+        }
+        return w * 0.5f to h * 0.72f
     }
 
     private fun swipe(

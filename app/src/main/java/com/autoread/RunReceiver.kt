@@ -31,6 +31,10 @@ class RunReceiver : BroadcastReceiver() {
                 Log.i("AutoRead.RunReceiver", "DUMP")
                 DebugDump.dump()
             }
+            ACTION_MIC -> {
+                Log.i("AutoRead.RunReceiver", "MIC_TEST")
+                MicProbe.start(context.applicationContext)
+            }
         }
     }
 
@@ -39,5 +43,6 @@ class RunReceiver : BroadcastReceiver() {
         const val ACTION_STOP = "com.autoread.STOP"
         const val ACTION_DUMP = "com.autoread.DUMP"
         const val ACTION_END = "com.autoread.END_PRACTICE"
+        const val ACTION_MIC = "com.autoread.MIC_TEST"
     }
 }

@@ -32,6 +32,10 @@ object Elevation {
     /** 引擎部署完成后调用：结束 instrumentation，让无障碍服务可以重新绑定。 */
     fun release() {
         com.indidevs.android.shellom.instrumentation.ElevationRelease.release()
+        // 关键：instrumentation 结束后 shell 身份随之失效，标记必须同步复位，
+        // 否则后续 deployMic 会在“看起来已提权”的状态下创建注入轨并被拒绝。
+        isElevated = false
+        Log.i(TAG, "shell identity released")
     }
 
     fun shizukuAlive(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)

@@ -60,6 +60,10 @@ Android 上的**免 root 自动化工具**：通过 Shizuku 提权 + 无障碍 +
 3. 在 App 内逐项完成：Shizuku 授权 → 无障碍服务 → 悬浮窗权限 → 电池无限制
 4. 打开学习通对应页面，回到 AutoRead 点对应流程的「开始」
 
+> 覆盖安装说明：仓库内置了统一的开发签名（`app/autoread-debug.keystore`），
+> 所有贡献者构建的 APK 可以互相覆盖安装。如果你装过旧签名的 v1.0.0 Release，
+> 第一次更新时需要先 `adb uninstall com.autoread`。详见 [开发文档](docs/DEVELOPMENT.md#41-签名与覆盖安装)。
+
 ## 使用说明
 
 ### 单词跟读
@@ -119,6 +123,10 @@ app
 - JDK 17
 - Android SDK 36
 - AGP 8.13 / Kotlin 2.4
+
+> 仓库内置共享调试签名 `app/autoread-debug.keystore`，`debug` 构建会自动使用，
+> 因此所有贡献者构建出的 APK 签名一致、可互相覆盖安装。该密钥仅供开发调试，
+> 不具备保密性，请勿用于正式发布。
 
 > 需要 `debuggable=true`：`am instrument` 提权要求目标包可调试。
 
