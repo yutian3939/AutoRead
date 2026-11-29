@@ -4,54 +4,26 @@ import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
-import android.util.Log
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * 按单词取发音并转换成虚拟麦需要的 48k / mono / PCM16。
  *
- * 音源：有道发音接口（真人发音，type=1 英音 / type=2 美音），本地按词缓存。
+ * 音源由 [TtsEngine] 决定（默认走全局 TTS 配置，可在单词任务设置里单独指定），本地按词 + 方案缓存。
  */
 object Pronouncer {
-    private const val TAG = "AutoRead.Pronouncer"
-    private const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121 Mobile Safari/537.36"
-
-    @Volatile
-    var accent: Int = 2 // 2 = 美音, 1 = 英音
 
     fun pcm(context: Context, word: String): ShortArray? {
+        val config = TtsEngine.resolve(context, TaskSettings.wordTtsProvider(context))
         val key = word.lowercase().replace(Regex("[^a-z'’-]"), "_")
         val dir = File(context.filesDir, "audio").apply { mkdirs() }
-        val pcmFile = File(dir, "$key-$accent.pcm")
+        val pcmFile = File(dir, "$key-${config.cacheTag}.pcm")
         if (pcmFile.exists()) {
             return runCatching { readPcm(pcmFile) }.getOrNull()
         }
-        val mp3 = File(dir, "$key-$accent.mp3")
-        if (!mp3.exists() && !download(word, mp3)) return null
-        val pcm = runCatching { decodeAndResample(mp3) }.getOrElse {
-            Log.e(TAG, "decode failed for $word", it)
-            return null
-        }
+        val pcm = TtsEngine.synthesize(context, word, config) ?: return null
         runCatching { pcmFile.writeBytes(toBytes(pcm)) }
         return pcm
-    }
-
-    private fun download(word: String, target: File): Boolean = runCatching {
-        val url = URL("https://dict.youdao.com/dictvoice?audio=${java.net.URLEncoder.encode(word, "UTF-8")}&type=$accent")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            connectTimeout = 4000
-            readTimeout = 5000
-            setRequestProperty("User-Agent", USER_AGENT)
-        }
-        conn.inputStream.use { input -> target.outputStream().use { input.copyTo(it) } }
-        conn.disconnect()
-        target.length() > 1000
-    }.getOrElse {
-        Log.w(TAG, "download failed for $word: $it")
-        false
     }
 
     private fun toBytes(pcm: ShortArray): ByteArray {

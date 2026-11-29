@@ -26,13 +26,8 @@ class DialogueSettingsActivity : AppCompatActivity() {
         val ttsModel = findViewById<TextInputEditText>(R.id.input_tts_model)
         val voice = findViewById<TextInputEditText>(R.id.input_voice)
         val provider = findViewById<MaterialAutoCompleteTextView>(R.id.input_tts_provider)
-        val providerValues = listOf("auto", "api", "baidu", "google")
-        val providerLabels = listOf(
-            "自动（接口 → 百度 → Google）",
-            "仅接口 /audio/speech",
-            "百度翻译（国内可用，免费）",
-            "Google 翻译（需代理）"
-        )
+        val providerValues = TtsEngine.PROVIDER_VALUES
+        val providerLabels = TtsEngine.PROVIDER_LABELS
         provider.setSimpleItems(providerLabels.toTypedArray())
         provider.setText(
             providerLabels[providerValues.indexOf(DialogueSettings.ttsProvider(this)).coerceAtLeast(0)],
@@ -83,7 +78,7 @@ class DialogueSettingsActivity : AppCompatActivity() {
         }
 
         findViewById<TextView>(R.id.text_hint).text =
-            "回复会通过 /chat/completions 生成，语音通过 /audio/speech 合成；" +
-                "若服务商不支持 /audio/speech，可改用支持 TTS 的兼容网关。"
+            "Base URL / API Key / 模型留空时跟随「全局语音（TTS）设置」里对应接口的配置，" +
+                "填了才以本页为准。TTS 方案选「使用全局配置」时语音也走全局。"
     }
 }

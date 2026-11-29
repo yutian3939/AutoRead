@@ -36,6 +36,10 @@
             android:name=".DialogueSettingsActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".TtsSettingsActivity"
+            android:exported="false" />
+
         <service
             android:name=".AutoAccessibilityService"
             android:exported="true"

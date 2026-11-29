@@ -8,6 +8,7 @@ object TaskSettings {
     private const val KEY_MIN_SCORE = "min_score"
     private const val KEY_REVIEW = "review_after_complete"
     private const val KEY_AUTO_SUBMIT = "auto_submit"
+    private const val KEY_WORD_TTS_PROVIDER = "word_tts_provider"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -31,5 +32,14 @@ object TaskSettings {
 
     fun setAutoSubmit(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_SUBMIT, value).apply()
+    }
+
+    /** 单词跟读的 TTS 方案；默认 [TtsEngine.PROVIDER_GLOBAL] 表示跟随全局配置。 */
+    fun wordTtsProvider(context: Context): String =
+        prefs(context).getString(KEY_WORD_TTS_PROVIDER, TtsEngine.PROVIDER_GLOBAL)
+            ?: TtsEngine.PROVIDER_GLOBAL
+
+    fun setWordTtsProvider(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_WORD_TTS_PROVIDER, value).apply()
     }
 }

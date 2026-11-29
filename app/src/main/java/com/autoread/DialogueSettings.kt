@@ -15,8 +15,6 @@ object DialogueSettings {
     private const val KEY_TTS_PROVIDER = "tts_provider"
     private const val KEY_AUTO_SUBMIT = "auto_submit"
 
-    const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
-    const val DEFAULT_MODEL = "gpt-4o-mini"
     const val DEFAULT_PROMPT =
         "你是一个英语口语对话助手。页面给出了情景说明和对方的最后一句英文，" +
             "请用自然口语化的英文回复一句（1-3 句），只输出英文回复本身，不要解释、不要加引号。"
@@ -24,8 +22,9 @@ object DialogueSettings {
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** 留空表示跟随全局语音设置里对应接口的 Base URL。 */
     fun baseUrl(context: Context): String =
-        prefs(context).getString(KEY_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL
+        prefs(context).getString(KEY_BASE_URL, "") ?: ""
 
     fun setBaseUrl(context: Context, value: String) {
         prefs(context).edit().putString(KEY_BASE_URL, value).apply()
@@ -38,8 +37,9 @@ object DialogueSettings {
         prefs(context).edit().putString(KEY_API_KEY, value).apply()
     }
 
+    /** 留空表示跟随全局语音设置里的对话模型。 */
     fun model(context: Context): String =
-        prefs(context).getString(KEY_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        prefs(context).getString(KEY_MODEL, "") ?: ""
 
     fun setModel(context: Context, value: String) {
         prefs(context).edit().putString(KEY_MODEL, value).apply()
@@ -72,8 +72,10 @@ object DialogueSettings {
         prefs(context).edit().putBoolean(KEY_AUTO_SUBMIT, value).apply()
     }
 
+    /** 情景对话的 TTS 方案；默认跟随全局语音配置，单独选过则用本功能自己的字段。 */
     fun ttsProvider(context: Context): String =
-        prefs(context).getString(KEY_TTS_PROVIDER, "auto") ?: "auto"
+        prefs(context).getString(KEY_TTS_PROVIDER, TtsEngine.PROVIDER_GLOBAL)
+            ?: TtsEngine.PROVIDER_GLOBAL
 
     fun setTtsProvider(context: Context, value: String) {
         prefs(context).edit().putString(KEY_TTS_PROVIDER, value).apply()
