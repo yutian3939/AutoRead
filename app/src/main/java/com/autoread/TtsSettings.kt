@@ -17,6 +17,10 @@ object TtsSettings {
     private const val KEY_LLM_BASE_URL = "llm_base_url"
     private const val KEY_LLM_API_KEY = "llm_api_key"
     private const val KEY_LLM_CHAT_MODEL = "llm_chat_model"
+    private const val KEY_LLM_TEMPERATURE = "llm_temperature"
+    private const val KEY_LLM_MAX_TOKENS = "llm_max_tokens"
+    private const val KEY_LLM_THINKING = "llm_thinking"
+    private const val KEY_LLM_REASONING_EFFORT = "llm_reasoning_effort"
 
     private const val KEY_TTS_MODEL = "tts_model"
     private const val KEY_TTS_VOICE = "tts_voice"
@@ -48,6 +52,10 @@ object TtsSettings {
     const val DEFAULT_CHAT_MODEL = "deepseek-flash"
     /** 旧版本可能存下来的默认模型：gpt-4o-mini 是更早的默认，deepseek-chat 已下线。 */
     private val LEGACY_CHAT_MODELS = setOf("gpt-4o-mini", "deepseek-chat")
+
+    const val DEFAULT_TEMPERATURE = 0.7f
+    const val DEFAULT_REASONING_EFFORT = "high"
+    val REASONING_EFFORTS = listOf("low", "high", "max")
     const val DEFAULT_TTS_MODEL = "tts-1"
     const val DEFAULT_VOICE = "alloy"
     const val ACCENT_US = 2
@@ -135,6 +143,39 @@ object TtsSettings {
 
     fun setLlmChatModel(context: Context, value: String) {
         prefs(context).edit().putString(KEY_LLM_CHAT_MODEL, value).apply()
+    }
+
+    // ------------------------------------------------------------ 生成参数
+
+    fun llmTemperature(context: Context): Float =
+        prefs(context).getFloat(KEY_LLM_TEMPERATURE, DEFAULT_TEMPERATURE)
+
+    fun setLlmTemperature(context: Context, value: Float) {
+        prefs(context).edit().putFloat(KEY_LLM_TEMPERATURE, value.coerceIn(0f, 2f)).apply()
+    }
+
+    /** 0 表示不传，交给服务端默认。 */
+    fun llmMaxTokens(context: Context): Int =
+        prefs(context).getInt(KEY_LLM_MAX_TOKENS, 0)
+
+    fun setLlmMaxTokens(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_LLM_MAX_TOKENS, value.coerceAtLeast(0)).apply()
+    }
+
+    fun llmThinking(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_LLM_THINKING, true)
+
+    fun setLlmThinking(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_LLM_THINKING, value).apply()
+    }
+
+    fun llmReasoningEffort(context: Context): String {
+        val v = prefs(context).getString(KEY_LLM_REASONING_EFFORT, DEFAULT_REASONING_EFFORT)
+        return if (v in REASONING_EFFORTS) v!! else DEFAULT_REASONING_EFFORT
+    }
+
+    fun setLlmReasoningEffort(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_LLM_REASONING_EFFORT, value).apply()
     }
 
     // ------------------------------------------------------------ 语音模型

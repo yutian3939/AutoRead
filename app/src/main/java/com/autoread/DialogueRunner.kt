@@ -80,6 +80,8 @@ object DialogueRunner {
             return
         }
 
+        val history = JSONArray()   // 多轮上下文：user / assistant 交替
+        var pendingPartnerText: String? = null
         var doneTurns = -1        // 页面已经完成的轮数，首次拿到无障碍服务后统计
         var spoken = 0            // 本次已经朗读的轮数
         var remaining = 0
@@ -120,14 +122,24 @@ object DialogueRunner {
                 sleep(1000)
                 continue
             }
-            val userPrompt = buildUserPrompt(pageText)
+            val userPrompt = if (history.length() == 0) {
+                buildUserPrompt(pageText)
+            } else {
+                val partner = pendingPartnerText?.takeIf { it.isNotBlank() }
+                    ?: pageText.takeLast(3).joinToString("\n")
+                "对方刚刚说：\n$partner\n\n请给出我方下一条英文回复。"
+            }
+            pendingPartnerText = null
             log("第 ${doneTurns + spoken + 1} 轮（目标 $rounds 轮）：请求回复…")
-            val reply = requestChat(baseUrl, apiKey, model, systemPrompt, userPrompt)
+            val reply = requestChat(ctx, baseUrl, apiKey, model, systemPrompt, history, userPrompt)
             if (reply.isNullOrBlank()) {
                 log("生成回复失败")
                 break
             }
             log("AI 回复：$reply")
+            history.put(JSONObject().put("role", "user").put("content", userPrompt))
+            history.put(JSONObject().put("role", "assistant").put("content", reply))
+            while (history.length() > 20) history.remove(0)
 
             val pcm = TtsEngine.synthesize(ctx, reply, ttsConfig)
             if (pcm == null || pcm.isEmpty()) {
@@ -151,6 +163,9 @@ object DialogueRunner {
             sleep(holdMs + 300)
 
             if (waitNewText(svc, before, 15_000)) {
+                val after = readEnglishTexts(svc)
+                pendingPartnerText = after.filter { it !in before }.joinToString("\n")
+                    .ifBlank { after.lastOrNull().orEmpty() }
                 log("已收到对方新回复")
             } else {
                 log("等待对方回复超时")
@@ -508,10 +523,12 @@ object DialogueRunner {
     }
 
     private fun requestChat(
+        ctx: Context,
         baseUrl: String,
         apiKey: String,
         model: String,
         systemPrompt: String,
+        history: JSONArray,
         userPrompt: String
     ): String? = runCatching {
         val url = URL(endpoint(baseUrl, "chat/completions"))
@@ -523,16 +540,31 @@ object DialogueRunner {
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Authorization", "Bearer $apiKey")
         }
+        // 完整的 system + 历史多轮 + 本轮用户消息
         val messages = JSONArray().apply {
             put(JSONObject().put("role", "system").put("content", systemPrompt))
+            for (i in 0 until history.length()) put(history.get(i))
             put(JSONObject().put("role", "user").put("content", userPrompt))
         }
         val body = JSONObject()
             .put("model", model)
             .put("messages", messages)
-            .put("temperature", 0.7)
-            .toString()
-        conn.outputStream.use { it.write(body.toByteArray()) }
+            .put("temperature", TtsSettings.llmTemperature(ctx))
+        val maxTokens = TtsSettings.llmMaxTokens(ctx)
+        if (maxTokens > 0) body.put("max_tokens", maxTokens)
+        if (TtsSettings.llmThinking(ctx)) {
+            body.put("thinking", JSONObject().put("type", "enabled"))
+            body.put("reasoning_effort", TtsSettings.llmReasoningEffort(ctx))
+        } else {
+            body.put("thinking", JSONObject().put("type", "disabled"))
+        }
+        val bodyText = body.toString()
+        log(
+            "chat 请求：model=$model，消息 ${messages.length()} 条，" +
+                "thinking=${TtsSettings.llmThinking(ctx)}，effort=${TtsSettings.llmReasoningEffort(ctx)}，" +
+                "temperature=${TtsSettings.llmTemperature(ctx)}，max_tokens=${TtsSettings.llmMaxTokens(ctx)}"
+        )
+        conn.outputStream.use { it.write(bodyText.toByteArray()) }
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
@@ -540,11 +572,14 @@ object DialogueRunner {
             log("chat 接口 HTTP $code：${text.take(160)}")
             return null
         }
-        val content = JSONObject(text)
+        val message = JSONObject(text)
             .getJSONArray("choices")
             .getJSONObject(0)
             .getJSONObject("message")
-            .getString("content")
+        message.optString("reasoning_content").takeIf { it.isNotBlank() }?.let {
+            log("思考内容 ${it.length} 字符")
+        }
+        val content = message.getString("content")
         content.trim().trim('"')
     }.getOrElse {
         log("chat 请求失败：${it.message}")
