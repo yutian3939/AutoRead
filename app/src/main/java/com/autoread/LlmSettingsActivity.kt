@@ -56,7 +56,7 @@ class LlmSettingsActivity : DockActivity() {
         }
 
         findViewById<android.widget.TextView>(R.id.text_llm_hint).text =
-            "默认使用 DeepSeek（api.deepseek.com/v1 + deepseek-chat），填写你自己的 API Key 即可。" +
+            "默认使用 DeepSeek（api.deepseek.com/v1 + deepseek-flash），填写你自己的 API Key 即可。" +
                 "DeepSeek 不提供 /audio/speech，TTS 默认走「自动」方案（接口失败会回退百度）。"
     }
 

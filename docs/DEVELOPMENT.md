@@ -222,7 +222,7 @@ TTS 方案在 `DialogueSettings.ttsProvider`：
 
 | key | 含义 | 默认 |
 |---|---|---|
-| `base_url` / `api_key` / `model` | OpenAI 兼容接口 | 空 / gpt-4o-mini |
+| `base_url` / `api_key` / `model` | OpenAI 兼容接口 | 空（跟随全局，默认 DeepSeek）/ deepseek-flash |
 | `prompt` | 系统提示词 | 见代码 |
 | `rounds` | 对话轮数 | 3 |
 | `tts_provider` / `tts_model` / `voice` | TTS 配置 | auto / tts-1 / alloy |

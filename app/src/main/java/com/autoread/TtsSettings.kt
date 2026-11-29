@@ -45,8 +45,9 @@ object TtsSettings {
     private const val LEGACY_OPENAI_VOICE = "openai_voice"
 
     const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
-    const val DEFAULT_CHAT_MODEL = "deepseek-chat"
-    private const val LEGACY_DEFAULT_CHAT_MODEL = "gpt-4o-mini"
+    const val DEFAULT_CHAT_MODEL = "deepseek-flash"
+    /** 旧版本可能存下来的默认模型：gpt-4o-mini 是更早的默认，deepseek-chat 已下线。 */
+    private val LEGACY_CHAT_MODELS = setOf("gpt-4o-mini", "deepseek-chat")
     const val DEFAULT_TTS_MODEL = "tts-1"
     const val DEFAULT_VOICE = "alloy"
     const val ACCENT_US = 2
@@ -126,7 +127,7 @@ object TtsSettings {
         )
         val onDefaultBase = baseStored.isEmpty() ||
             TtsEngine.normalizeBaseUrl(baseStored) == DEFAULT_BASE_URL
-        if (stored == LEGACY_DEFAULT_CHAT_MODEL && onDefaultBase) {
+        if (stored in LEGACY_CHAT_MODELS && onDefaultBase) {
             return DEFAULT_CHAT_MODEL
         }
         return stored

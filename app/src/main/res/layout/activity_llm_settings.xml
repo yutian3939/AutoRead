@@ -71,7 +71,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:hint="对话模型（默认 deepseek-chat）">
+                android:hint="对话模型（默认 deepseek-flash）">
 
                 <com.google.android.material.textfield.TextInputEditText
                     android:id="@+id/input_llm_chat_model"
