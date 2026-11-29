@@ -44,8 +44,9 @@ object TtsSettings {
     private const val LEGACY_OPENAI_MODEL = "openai_model"
     private const val LEGACY_OPENAI_VOICE = "openai_voice"
 
-    const val DEFAULT_BASE_URL = ""
-    const val DEFAULT_CHAT_MODEL = "gpt-4o-mini"
+    const val DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
+    const val DEFAULT_CHAT_MODEL = "deepseek-chat"
+    private const val LEGACY_DEFAULT_CHAT_MODEL = "gpt-4o-mini"
     const val DEFAULT_TTS_MODEL = "tts-1"
     const val DEFAULT_VOICE = "alloy"
     const val ACCENT_US = 2
@@ -69,8 +70,8 @@ object TtsSettings {
     }
 
     fun provider(context: Context): String =
-        prefs(context).getString(KEY_PROVIDER, TtsEngine.PROVIDER_FOLLOW)
-            ?: TtsEngine.PROVIDER_FOLLOW
+        prefs(context).getString(KEY_PROVIDER, TtsEngine.PROVIDER_AUTO)
+            ?: TtsEngine.PROVIDER_AUTO
 
     fun setProvider(context: Context, value: String) {
         prefs(context).edit().putString(KEY_PROVIDER, value).apply()
@@ -91,7 +92,7 @@ object TtsSettings {
             LEGACY_CUSTOM_BASE_URL,
             LEGACY_OPENAI_BASE_URL
         )
-    )
+    ).ifEmpty { DEFAULT_BASE_URL }
 
     fun setLlmBaseUrl(context: Context, value: String) {
         prefs(context).edit().putString(KEY_LLM_BASE_URL, TtsEngine.normalizeBaseUrl(value)).apply()
@@ -108,12 +109,28 @@ object TtsSettings {
         prefs(context).edit().putString(KEY_LLM_API_KEY, value).apply()
     }
 
-    fun llmChatModel(context: Context): String = ownOrLegacy(
-        context,
-        KEY_LLM_CHAT_MODEL,
-        LEGACY_CUSTOM_CHAT_MODEL,
-        LEGACY_OPENAI_CHAT_MODEL
-    ).ifEmpty { DEFAULT_CHAT_MODEL }
+    fun llmChatModel(context: Context): String {
+        val stored = ownOrLegacy(
+            context,
+            KEY_LLM_CHAT_MODEL,
+            LEGACY_CUSTOM_CHAT_MODEL,
+            LEGACY_OPENAI_CHAT_MODEL
+        )
+        if (stored.isEmpty()) return DEFAULT_CHAT_MODEL
+        // 旧版本把默认值 gpt-4o-mini 存进了配置；没自定义 Base URL 时跟随新的默认模型
+        val baseStored = ownOrLegacy(
+            context,
+            KEY_LLM_BASE_URL,
+            LEGACY_CUSTOM_BASE_URL,
+            LEGACY_OPENAI_BASE_URL
+        )
+        val onDefaultBase = baseStored.isEmpty() ||
+            TtsEngine.normalizeBaseUrl(baseStored) == DEFAULT_BASE_URL
+        if (stored == LEGACY_DEFAULT_CHAT_MODEL && onDefaultBase) {
+            return DEFAULT_CHAT_MODEL
+        }
+        return stored
+    }
 
     fun setLlmChatModel(context: Context, value: String) {
         prefs(context).edit().putString(KEY_LLM_CHAT_MODEL, value).apply()

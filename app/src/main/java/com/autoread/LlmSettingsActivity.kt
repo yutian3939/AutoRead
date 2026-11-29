@@ -56,7 +56,8 @@ class LlmSettingsActivity : DockActivity() {
         }
 
         findViewById<android.widget.TextView>(R.id.text_llm_hint).text =
-            "对话与 TTS 共用同一个服务时，TTS 方案选「跟随语言模型」即可，不用再填一次地址。"
+            "默认使用 DeepSeek（api.deepseek.com/v1 + deepseek-chat），填写你自己的 API Key 即可。" +
+                "DeepSeek 不提供 /audio/speech，TTS 默认走「自动」方案（接口失败会回退百度）。"
     }
 
     override fun onPause() {

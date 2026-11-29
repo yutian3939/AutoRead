@@ -40,7 +40,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:hint="Base URL（如 https://api.openai.com/v1）">
+                android:hint="Base URL（默认 https://api.deepseek.com/v1）">
 
                 <com.google.android.material.textfield.TextInputEditText
                     android:id="@+id/input_llm_base_url"
@@ -71,7 +71,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:hint="对话模型（如 gpt-4o-mini / deepseek-chat）">
+                android:hint="对话模型（默认 deepseek-chat）">
 
                 <com.google.android.material.textfield.TextInputEditText
                     android:id="@+id/input_llm_chat_model"

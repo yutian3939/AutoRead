@@ -55,13 +55,7 @@ object DialogueRunner {
         )
         val baseUrl = chat.baseUrl
         val apiKey = chat.apiKey
-        var model = chat.model
-        if (baseUrl.contains("deepseek", ignoreCase = true) &&
-            model == TtsSettings.DEFAULT_CHAT_MODEL
-        ) {
-            model = "deepseek-chat"
-            log("检测到 DeepSeek 接口，模型自动改用 deepseek-chat")
-        }
+        val model = chat.model
         log("对话接口：${chat.source}，模型=$model")
         val systemPrompt = DialogueSettings.prompt(ctx)
         val rounds = DialogueSettings.rounds(ctx)

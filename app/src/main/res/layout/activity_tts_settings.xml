@@ -40,7 +40,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="「跟随语言模型」复用「语言模型」页里的 Base URL / Key 调 /audio/speech，不用再填一次。"
+                android:text="「跟随语言模型」复用「语言模型」页里的 Base URL / Key 调 /audio/speech；默认的 DeepSeek 没有该接口，建议保持「自动」（失败会回退百度）。"
                 android:textAppearance="?attr/textAppearanceBodySmall"
                 android:textColor="?attr/colorOnSurfaceVariant" />
 
