@@ -19,7 +19,7 @@ object TtsEngine {
 
     const val PROVIDER_GLOBAL = "global"
 
-    /** 跟随语言模型：复用 /chat/completions 那套 Base URL / Key 调 /audio/speech。 */
+    /** 跟随语言模型：复用 /chat/completions 那套 Base URL / Key；DeepSeek 走 /tools/tts，其它走 /audio/speech。 */
     const val PROVIDER_FOLLOW = "follow"
 
     /** 自定义语音接口：单独的 Base URL / Key，支持随请求附带参考音频做声音克隆。 */
@@ -43,7 +43,7 @@ object TtsEngine {
 
     val PROVIDER_LABELS = listOf(
         "使用全局配置（默认）",
-        "跟随语言模型（/audio/speech）",
+        "跟随语言模型（/audio/speech 或 DeepSeek /tools/tts）",
         "自定义语音接口（支持声音克隆）",
         "自动（跟随语言模型 → 有道 → 百度 → Google）",
         "百度翻译（国内可用，免费）",
@@ -214,6 +214,10 @@ object TtsEngine {
     }
 
     private fun apiTts(context: Context, text: String, config: Config): ShortArray? {
+        // DeepSeek 的语音接口是 /tools/tts，参数与 OpenAI 的 /audio/speech 不同，自动切换
+        if (config.baseUrl.contains("deepseek", ignoreCase = true)) {
+            return deepSeekTts(text, config)
+        }
         if (config.baseUrl.isBlank()) {
             log("接口 TTS 未配置 Base URL，请到「模型配置」里填写")
             return null
@@ -253,6 +257,68 @@ object TtsEngine {
             log("tts 请求失败：${it.message}")
             null
         }
+    }
+
+    private val DEEPSEEK_VOICES = setOf("stella", "tide")
+
+    /**
+     * DeepSeek 语音合成：POST {base}/tools/tts，返回 24kHz / 16bit / 单声道 PCM。
+     * 文档：https://api-docs.deepseek.com/zh-cn/guides/tts
+     */
+    private fun deepSeekTts(text: String, config: Config): ShortArray? = runCatching {
+        val voice = config.voice.trim().lowercase().takeIf { it in DEEPSEEK_VOICES } ?: "stella"
+        if (voice != config.voice.trim().lowercase()) {
+            log("DeepSeek TTS：音色 \"${config.voice}\" 不可用，改用 $voice")
+        }
+        val url = URL(endpoint(config.baseUrl, "tools/tts"))
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 60000
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            if (config.apiKey.isNotBlank()) {
+                setRequestProperty("Authorization", "Bearer ${config.apiKey}")
+            }
+        }
+        val body = JSONObject()
+            .put("text", text)
+            .put("voice_id", voice)
+            .put("format", "pcm")
+            .put("filter_markdown", true)
+            .toString()
+        conn.outputStream.use { it.write(body.toByteArray()) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            log("DeepSeek TTS HTTP $code：${err.take(160)}")
+            return null
+        }
+        val bytes = conn.inputStream.use { it.readBytes() }
+        if (bytes.size < 2) {
+            log("DeepSeek TTS 返回空音频")
+            return null
+        }
+        log("DeepSeek TTS：${bytes.size} 字节 PCM（24kHz），音色 $voice")
+        val pcm24k = ShortArray(bytes.size / 2) { i ->
+            ((bytes[2 * i].toInt() and 0xFF) or (bytes[2 * i + 1].toInt() shl 8)).toShort()
+        }
+        resample24kTo48k(pcm24k)
+    }.getOrElse {
+        log("DeepSeek TTS 请求失败：${it.message}")
+        null
+    }
+
+    /** 24kHz → 48kHz 线性插值（DeepSeek TTS 固定 24k）。 */
+    private fun resample24kTo48k(src: ShortArray): ShortArray {
+        val out = ShortArray(src.size * 2)
+        for (i in src.indices) {
+            val a = src[i].toInt()
+            val b = if (i + 1 < src.size) src[i + 1].toInt() else a
+            out[2 * i] = a.toShort()
+            out[2 * i + 1] = ((a + b) / 2).toShort()
+        }
+        return out
     }
 
     /** 语音克隆：把参考音频以 base64 放进 ref_audio，参考文本放 ref_text。 */

@@ -219,6 +219,11 @@ class TtsSettingsActivity : DockActivity() {
         applyProviderVisibility()
 
         findViewById<MaterialButton>(R.id.btn_fetch_catalog).setOnClickListener {
+            if (isDeepSeekFollow()) {
+                applyDeepSeekVoices()
+                Toast.makeText(this, "DeepSeek 音色固定为 stella（女）/ tide（男）", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             fetchCatalogInto(
                 TtsSettings.llmBaseUrl(this),
                 TtsSettings.llmApiKey(this),
@@ -474,10 +479,12 @@ class TtsSettingsActivity : DockActivity() {
             else -> ""
         }
 
+        val deepSeekFollow = isDeepSeekFollow()
+        if (deepSeekFollow) applyDeepSeekVoices()
         val note = when (current) {
             TtsEngine.PROVIDER_FOLLOW ->
-                if (TtsSettings.llmBaseUrl(this).contains("deepseek", ignoreCase = true)) {
-                    "当前语言模型是 DeepSeek，没有 /audio/speech 接口；建议改用「自动」或「自定义语音接口」。"
+                if (deepSeekFollow) {
+                    "跟随语言模型用的是 DeepSeek 的 /tools/tts，音色可选 stella（女声）/ tide（男声），「语音模型」字段不生效。"
                 } else null
             TtsEngine.PROVIDER_VOICE_CUSTOM ->
                 "VoiceStudio 的 omnivoice 没有默认音色，音色要填档案名（如 DLX）或档案 id，否则会随机。"
@@ -489,6 +496,19 @@ class TtsSettingsActivity : DockActivity() {
         groupNote.visibility = if (note == null) View.GONE else View.VISIBLE
 
         applyPreviewSample(current)
+    }
+
+    private fun isDeepSeekFollow(): Boolean =
+        pickedProvider == TtsEngine.PROVIDER_FOLLOW &&
+            TtsSettings.llmBaseUrl(this).contains("deepseek", ignoreCase = true)
+
+    /** DeepSeek TTS 只有 stella / tide 两个音色。 */
+    private fun applyDeepSeekVoices() {
+        val voices = listOf("stella", "tide")
+        ttsVoice.setSimpleItems(voices.toTypedArray())
+        if (ttsVoice.text?.toString()?.trim()?.lowercase() !in voices) {
+            ttsVoice.setText("stella", false)
+        }
     }
 
     /** 有道只适合单词：切到有道时把示例句换成单词，切回来再换回句子（用户自己改过的不动）。 */
