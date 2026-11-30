@@ -306,7 +306,13 @@ object TtsEngine {
         if (config.apiKey.isNotBlank() && headers.keys.none { it.equals("Authorization", true) }) {
             conn.setRequestProperty("Authorization", "Bearer ${config.apiKey}")
         }
-        val body = renderTemplate(config.tmplBody, text, config)
+        val rawBody = renderTemplate(config.tmplBody, text, config)
+        val body = if (rawBody.trimStart().startsWith("{") || rawBody.trimStart().startsWith("[")) {
+            // 用户常直接粘贴 Windows 路径（D:\ai\...），JSON 里 \a 这种是非法转义，会导致 422，这里自动补成 \\
+            val fixed = repairJsonEscapes(rawBody)
+            if (fixed != rawBody) log("自定义模板：请求体里的反斜杠已自动转义（JSON）")
+            fixed
+        } else rawBody
         if (method != "GET" && body.isNotEmpty()) {
             conn.doOutput = true
             conn.outputStream.use { it.write(body.toByteArray()) }
@@ -333,6 +339,40 @@ object TtsEngine {
     }.getOrElse {
         log("自定义模板请求失败：${it.message}")
         null
+    }
+
+    /**
+     * 修复 JSON 里的非法转义：只保留 \" \\ \/ \b \f \n \r \t \uXXXX，
+     * 其它（如 Windows 路径 D:\ai 的 \a）补成双反斜杠。合法 JSON 原样返回。
+     */
+    private fun repairJsonEscapes(s: String): String {
+        val sb = StringBuilder(s.length + 16)
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c != '\\' || i + 1 >= s.length) {
+                sb.append(c)
+                i++
+                continue
+            }
+            val next = s[i + 1]
+            when {
+                next in "\"\\/bfnrt" -> {
+                    sb.append(c).append(next)
+                    i += 2
+                }
+                next == 'u' && i + 5 < s.length &&
+                    s.substring(i + 2, i + 6).all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' } -> {
+                    sb.append(s, i, i + 6)
+                    i += 6
+                }
+                else -> {
+                    sb.append("\\\\")
+                    i++
+                }
+            }
+        }
+        return sb.toString()
     }
 
     private fun renderTemplate(template: String, text: String, config: Config): String =
