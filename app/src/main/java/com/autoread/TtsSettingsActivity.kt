@@ -134,7 +134,10 @@ class TtsSettingsActivity : DockActivity() {
                 "{" +
                     '"' + "voice" + '"' + ": " + '"' + "{{voice}}" + '"' + ", " +
                     '"' + "text" + '"' + ": " + '"' + "{{text}}" + '"' + ", " +
-                    '"' + "language" + '"' + ": " + '"' + "Auto" + '"' + "}"
+                    '"' + "language" + '"' + ": " + '"' + "Auto" + '"' + ", " +
+                    '"' + "batch_size" + '"' + ": 6, " +
+                    '"' + "gap_scale" + '"' + ": 1.0" +
+                    "}"
             )
             applyPresetVoice()
             Toast.makeText(this, "已填入 Qwen3-TTS 模板，音色名改成服务端 voices/ 里的名字", Toast.LENGTH_LONG).show()
