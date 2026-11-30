@@ -58,7 +58,7 @@ object TtsSettings {
     private val LEGACY_CHAT_MODELS = setOf("gpt-4o-mini", "deepseek-chat")
 
     const val DEFAULT_TEMPERATURE = 0.7f
-    const val DEFAULT_REASONING_EFFORT = "high"
+    const val DEFAULT_REASONING_EFFORT = "low"
     val REASONING_EFFORTS = listOf("low", "high", "max")
     const val DEFAULT_TTS_MODEL = "tts-1"
     const val DEFAULT_VOICE = "alloy"

@@ -23,7 +23,7 @@ class LlmSettingsActivity : DockActivity() {
     private lateinit var thinkingSwitch: MaterialSwitch
     private lateinit var reasoning: MaterialAutoCompleteTextView
     private val effortValues = listOf("low", "high", "max")
-    private val effortLabels = listOf("低 low", "高 high（默认）", "最高 max")
+    private val effortLabels = listOf("低 low（默认）", "高 high", "最高 max")
     private var pickedEffort = "high"
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,7 +82,7 @@ class LlmSettingsActivity : DockActivity() {
 
         findViewById<android.widget.TextView>(R.id.text_llm_hint).text =
             "默认使用 DeepSeek（api.deepseek.com/v1 + deepseek-flash），填写 API Key 即可。" +
-                "思考模式默认开启（reasoning_effort 默认 high）；思考模式下 temperature 不生效。" +
+                "思考模式默认开启（reasoning_effort 默认 low）；思考模式下 temperature 不生效。" +
                 "DeepSeek 不提供 /audio/speech，TTS 默认走「自动」方案（接口失败会回退百度）。"
     }
 
