@@ -1,5 +1,7 @@
 package com.autoread
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -335,45 +337,115 @@ class TtsSettingsActivity : DockActivity() {
             }.start()
         }
 
+        findViewById<MaterialButton>(R.id.btn_export_cfg).setOnClickListener {
+            val json = buildConfigJson().toString(2)
+            val cm = getSystemService(ClipboardManager::class.java)
+            cm.setPrimaryClip(ClipData.newPlainText("AutoRead TTS 配置", json))
+            Toast.makeText(this, "配置已复制到剪贴板（${json.length} 字符）", Toast.LENGTH_LONG).show()
+        }
+
+        findViewById<MaterialButton>(R.id.btn_import_cfg).setOnClickListener {
+            val cm = getSystemService(ClipboardManager::class.java)
+            val raw = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+            if (raw.isEmpty()) {
+                Toast.makeText(this, "剪贴板是空的", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            runCatching { JSONObject(raw) }
+                .onSuccess { obj ->
+                    applyConfigJson(obj)
+                    persistAll()
+                    Toast.makeText(this, "配置已导入并保存", Toast.LENGTH_LONG).show()
+                }
+                .onFailure {
+                    Toast.makeText(this, "导入失败：不是有效的配置 JSON", Toast.LENGTH_LONG).show()
+                }
+        }
+
         findViewById<MaterialButton>(R.id.btn_save).setOnClickListener {
-            TtsSettings.setProvider(this, pickedProvider)
-            TtsSettings.setTtsModel(this, ttsModel.text?.toString()?.trim().orEmpty())
-            TtsSettings.setTtsVoice(this, ttsVoice.text?.toString()?.trim().orEmpty())
-            TtsSettings.setVoiceCustomBaseUrl(
-                this,
-                voiceCustomBaseUrl.text?.toString()?.trim().orEmpty()
-            )
-            TtsSettings.setVoiceCustomApiKey(
-                this,
-                voiceCustomKey.text?.toString()?.trim().orEmpty()
-            )
-            TtsSettings.setVoiceCustomModel(
-                this,
-                voiceCustomModel.text?.toString()?.trim().orEmpty()
-            )
-            TtsSettings.setVoiceCustomVoice(
-                this,
-                voiceCustomVoice.text?.toString()?.trim().orEmpty()
-            )
-            TtsSettings.setCloneEnabled(this, cloneSwitch.isChecked)
-            // 换了参考音频就让旧档案失效，下次合成重新建档
-            if (pendingClonePath != savedCloneAudio) TtsSettings.setCloneProfileId(this, "")
-            TtsSettings.setCloneAudioPath(this, pendingClonePath)
-            TtsSettings.setCloneMode(this, pickedCloneMode)
-            TtsSettings.setCloneText(this, cloneTextInput.text?.toString()?.trim().orEmpty())
-            TtsSettings.setAccent(this, pickedAccent)
-            TtsSettings.setTtsVoice(this, tmplVoice.text?.toString()?.trim().orEmpty())
-            TtsSettings.setTmplUrl(this, tmplUrl.text?.toString()?.trim().orEmpty())
-            TtsSettings.setTmplHeaders(this, tmplHeaders.text?.toString()?.trim().orEmpty())
-            TtsSettings.setTmplBody(this, tmplBody.text?.toString()?.trim().orEmpty())
-            val tmplMethodText = tmplMethod.text?.toString()?.trim()?.uppercase().orEmpty()
-            TtsSettings.setTmplMethod(this, if (tmplMethodText == "GET") "GET" else "POST")
+            persistAll()
             Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
         }
 
         findViewById<TextView>(R.id.text_hint).text =
-            "「试听」用当前方案合成并播放；「测试」只做一次合成检查，判断接口/鉴权是否可用；「保存」写入本机配置。"
+            "「试听」用当前方案合成并播放；「测试」只做一次合成检查；「保存」写入本机配置；" +
+                "「导出配置 / 导入配置」用剪贴板搬运整份设置。"
     }
+
+    /** 当前界面上的 TTS 配置（含自定义模板），导出/导入共用这一份 JSON。 */
+    private fun buildConfigJson(): JSONObject = JSONObject()
+        .put("type", "autoread-tts")
+        .put("version", 1)
+        .put("provider", pickedProvider)
+        .put("model", ttsModel.text?.toString()?.trim().orEmpty())
+        .put("voice", ttsVoice.text?.toString()?.trim().orEmpty())
+        .put("accent", pickedAccent)
+        .put("customBaseUrl", voiceCustomBaseUrl.text?.toString()?.trim().orEmpty())
+        .put("customApiKey", voiceCustomKey.text?.toString()?.trim().orEmpty())
+        .put("customModel", voiceCustomModel.text?.toString()?.trim().orEmpty())
+        .put("customVoice", voiceCustomVoice.text?.toString()?.trim().orEmpty())
+        .put("templateMethod", tmplMethod.text?.toString()?.trim()?.uppercase().orEmpty())
+        .put("templateUrl", tmplUrl.text?.toString()?.trim().orEmpty())
+        .put("templateHeaders", tmplHeaders.text?.toString()?.trim().orEmpty())
+        .put("templateBody", tmplBody.text?.toString()?.trim().orEmpty())
+        .put("templateVoice", tmplVoice.text?.toString()?.trim().orEmpty())
+        .put("cloneEnabled", cloneSwitch.isChecked)
+        .put("cloneMode", pickedCloneMode)
+        .put("cloneText", cloneTextInput.text?.toString()?.trim().orEmpty())
+
+    private fun applyConfigJson(o: JSONObject) {
+        val providers = TtsEngine.PROVIDER_VALUES
+        val labels = TtsEngine.PROVIDER_LABELS
+        val p = o.optString("provider")
+        if (p.isNotBlank()) {
+            pickedProvider = p
+            val i = providers.indexOf(p)
+            if (i >= 0) provider.setText(labels[i], false)
+        }
+        o.optString("model").takeIf { it.isNotBlank() }?.let { ttsModel.setText(it) }
+        o.optString("voice").takeIf { it.isNotBlank() }?.let { ttsVoice.setText(it) }
+        if (o.has("accent")) pickedAccent = o.optInt("accent", pickedAccent)
+        o.optString("customBaseUrl").takeIf { it.isNotEmpty() }?.let { voiceCustomBaseUrl.setText(it) }
+        o.optString("customApiKey").takeIf { it.isNotEmpty() }?.let { voiceCustomKey.setText(it) }
+        o.optString("customModel").takeIf { it.isNotEmpty() }?.let { voiceCustomModel.setText(it) }
+        o.optString("customVoice").takeIf { it.isNotEmpty() }?.let { voiceCustomVoice.setText(it) }
+        o.optString("templateMethod").takeIf { it.isNotBlank() }?.let { tmplMethod.setText(it, false) }
+        o.optString("templateUrl").takeIf { it.isNotEmpty() }?.let { tmplUrl.setText(it) }
+        o.optString("templateHeaders").takeIf { it.isNotEmpty() }?.let { tmplHeaders.setText(it) }
+        o.optString("templateBody").takeIf { it.isNotEmpty() }?.let { tmplBody.setText(it) }
+        o.optString("templateVoice").takeIf { it.isNotEmpty() }?.let { tmplVoice.setText(it) }
+        if (o.has("cloneEnabled")) cloneSwitch.isChecked = o.optBoolean("cloneEnabled")
+        o.optString("cloneMode").takeIf { it.isNotBlank() }?.let { pickedCloneMode = it }
+        o.optString("cloneText").takeIf { it.isNotEmpty() }?.let { cloneTextInput.setText(it) }
+        applyProviderVisibility()
+        accent.setText(accentLabels.getOrElse(accentValues.indexOf(pickedAccent)) { accentLabels[0] }, false)
+        cloneGroup.visibility = if (cloneSwitch.isChecked) View.VISIBLE else View.GONE
+        voiceCustomVoiceLayout.visibility = if (cloneSwitch.isChecked) View.GONE else View.VISIBLE
+    }
+
+    /** 把界面上的所有 TTS 配置写进本地设置。 */
+    private fun persistAll() {
+        TtsSettings.setProvider(this, pickedProvider)
+        TtsSettings.setTtsModel(this, ttsModel.text?.toString()?.trim().orEmpty())
+        TtsSettings.setTtsVoice(this, ttsVoice.text?.toString()?.trim().orEmpty())
+        TtsSettings.setVoiceCustomBaseUrl(this, voiceCustomBaseUrl.text?.toString()?.trim().orEmpty())
+        TtsSettings.setVoiceCustomApiKey(this, voiceCustomKey.text?.toString()?.trim().orEmpty())
+        TtsSettings.setVoiceCustomModel(this, voiceCustomModel.text?.toString()?.trim().orEmpty())
+        TtsSettings.setVoiceCustomVoice(this, voiceCustomVoice.text?.toString()?.trim().orEmpty())
+        TtsSettings.setCloneEnabled(this, cloneSwitch.isChecked)
+        if (pendingClonePath != savedCloneAudio) TtsSettings.setCloneProfileId(this, "")
+        TtsSettings.setCloneAudioPath(this, pendingClonePath)
+        TtsSettings.setCloneMode(this, pickedCloneMode)
+        TtsSettings.setCloneText(this, cloneTextInput.text?.toString()?.trim().orEmpty())
+        TtsSettings.setAccent(this, pickedAccent)
+        TtsSettings.setTtsVoice(this, tmplVoice.text?.toString()?.trim().orEmpty())
+        TtsSettings.setTmplUrl(this, tmplUrl.text?.toString()?.trim().orEmpty())
+        TtsSettings.setTmplHeaders(this, tmplHeaders.text?.toString()?.trim().orEmpty())
+        TtsSettings.setTmplBody(this, tmplBody.text?.toString()?.trim().orEmpty())
+        val tmplMethodText = tmplMethod.text?.toString()?.trim()?.uppercase().orEmpty()
+        TtsSettings.setTmplMethod(this, if (tmplMethodText == "GET") "GET" else "POST")
+    }
+
 
     private fun transcribeCloneText() {
         val path = pendingClonePath
