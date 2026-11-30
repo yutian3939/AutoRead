@@ -147,7 +147,7 @@ object TtsEngine {
     fun synthesize(context: Context, text: String, config: Config): ShortArray? {
         val input = text.trim()
         if (input.isEmpty()) return null
-        return when (config.provider) {
+        val pcm = when (config.provider) {
             PROVIDER_FOLLOW -> {
                 log("TTS 方案：跟随语言模型（${config.source}）")
                 apiTts(context, input, config)
@@ -177,6 +177,38 @@ object TtsEngine {
                 autoTts(context, input, config)
             }
         }
+        return pcm?.let { normalizeVolume(it) }
+    }
+
+    /**
+     * 音量归一化：合成出来的音频经常偏小（例如 Qwen3-TTS 的 RMS 只有 -22 dBFS），
+     * 这里把偏小的片段抬到 -16 dBFS 左右，峰值限制在 0.98，避免削波。
+     */
+    private fun normalizeVolume(pcm: ShortArray): ShortArray {
+        if (pcm.isEmpty()) return pcm
+        var sum = 0.0
+        var peak = 0
+        for (s in pcm) {
+            val v = s.toInt()
+            sum += v.toDouble() * v
+            if (kotlin.math.abs(v) > peak) peak = kotlin.math.abs(v)
+        }
+        if (peak == 0) return pcm
+        val rms = kotlin.math.sqrt(sum / pcm.size)
+        if (rms <= 0.0) return pcm
+        val target = 32768.0 * Math.pow(10.0, -16.0 / 20.0)
+        if (rms >= target) return pcm
+        var gain = target / rms
+        val maxGain = (0.98 * 32767.0) / peak
+        gain = gain.coerceAtMost(maxGain).coerceAtMost(10.0)
+        if (gain <= 1.01) return pcm
+        val out = ShortArray(pcm.size) { i ->
+            (pcm[i].toInt() * gain).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        val beforeDb = 20 * kotlin.math.log10(rms / 32768.0)
+        val afterDb = beforeDb + 20 * kotlin.math.log10(gain)
+        log("音量归一化：${"%.1f".format(beforeDb)} → ${"%.1f".format(afterDb)} dBFS（x${"%.2f".format(gain)}）")
+        return out
     }
 
     /** 单个词优先有道真人音，句子优先接口 → 百度 → Google，最后再退到有道。 */
