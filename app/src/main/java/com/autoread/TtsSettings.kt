@@ -26,6 +26,10 @@ object TtsSettings {
     private const val KEY_TTS_VOICE = "tts_voice"
 
     private const val KEY_VOICE_CUSTOM_BASE_URL = "voice_custom_base_url"
+    private const val KEY_TMPL_METHOD = "tmpl_method"
+    private const val KEY_TMPL_URL = "tmpl_url"
+    private const val KEY_TMPL_HEADERS = "tmpl_headers"
+    private const val KEY_TMPL_BODY = "tmpl_body"
     private const val KEY_VOICE_CUSTOM_API_KEY = "voice_custom_api_key"
     private const val KEY_VOICE_CUSTOM_MODEL = "voice_custom_model"
     private const val KEY_VOICE_CUSTOM_VOICE = "voice_custom_voice"
@@ -145,6 +149,36 @@ object TtsSettings {
         prefs(context).edit().putString(KEY_LLM_CHAT_MODEL, value).apply()
     }
 
+    // ------------------------------------------------------------ 自定义模板
+
+    fun tmplMethod(context: Context): String =
+        prefs(context).getString(KEY_TMPL_METHOD, "POST") ?: "POST"
+
+    fun setTmplMethod(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_TMPL_METHOD, value).apply()
+    }
+
+    fun tmplUrl(context: Context): String =
+        prefs(context).getString(KEY_TMPL_URL, "") ?: ""
+
+    fun setTmplUrl(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_TMPL_URL, value).apply()
+    }
+
+    fun tmplHeaders(context: Context): String =
+        prefs(context).getString(KEY_TMPL_HEADERS, "") ?: ""
+
+    fun setTmplHeaders(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_TMPL_HEADERS, value).apply()
+    }
+
+    fun tmplBody(context: Context): String =
+        prefs(context).getString(KEY_TMPL_BODY, "") ?: ""
+
+    fun setTmplBody(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_TMPL_BODY, value).apply()
+    }
+
     // ------------------------------------------------------------ 生成参数
 
     fun llmTemperature(context: Context): Float =
@@ -202,9 +236,9 @@ object TtsSettings {
         prefs(context).edit().putString(KEY_TTS_VOICE, value).apply()
     }
 
-    // ------------------------------------------------------------ 自定义语音接口（含克隆）
+    // ------------------------------------------------------------ VoiceStudio 语音接口（含克隆）
 
-    /** 自定义语音接口完全独立，不会复用语言模型的地址；留空表示未配置。 */
+    /** VoiceStudio 语音接口完全独立，不会复用语言模型的地址；留空表示未配置。 */
     fun voiceCustomBaseUrl(context: Context): String = TtsEngine.normalizeBaseUrl(
         ownOrLegacy(context, KEY_VOICE_CUSTOM_BASE_URL, LEGACY_CUSTOM_BASE_URL)
     )
@@ -308,7 +342,19 @@ object TtsSettings {
                 voice = voice,
                 accent = accent
             )
-            // 只有自定义语音接口支持声音克隆
+            TtsEngine.PROVIDER_TEMPLATE -> TtsEngine.Config(
+                provider = provider,
+                baseUrl = "",
+                apiKey = "",
+                model = model,
+                voice = voice,
+                accent = accent,
+                tmplMethod = tmplMethod(context),
+                tmplUrl = tmplUrl(context),
+                tmplHeaders = tmplHeaders(context),
+                tmplBody = tmplBody(context)
+            )
+            // VoiceStudio 语音接口支持声音克隆
             TtsEngine.PROVIDER_VOICE_CUSTOM -> TtsEngine.Config(
                 provider = provider,
                 baseUrl = voiceCustomBaseUrl(context),

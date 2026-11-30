@@ -31,6 +31,12 @@ class TtsSettingsActivity : DockActivity() {
     private lateinit var groupYoudao: View
     private lateinit var groupNote: TextView
     private lateinit var providerDesc: TextView
+    private lateinit var groupTemplate: android.view.View
+    private lateinit var tmplMethod: MaterialAutoCompleteTextView
+    private lateinit var tmplUrl: TextInputEditText
+    private lateinit var tmplHeaders: TextInputEditText
+    private lateinit var tmplBody: TextInputEditText
+    private lateinit var tmplVoice: TextInputEditText
     private lateinit var previewText: TextInputEditText
 
     private lateinit var voiceCustomBaseUrl: TextInputEditText
@@ -84,6 +90,54 @@ class TtsSettingsActivity : DockActivity() {
         groupYoudao = findViewById(R.id.group_youdao)
         groupNote = findViewById(R.id.text_group_note)
         providerDesc = findViewById(R.id.text_provider_desc)
+        groupTemplate = findViewById(R.id.group_template)
+        tmplMethod = findViewById(R.id.input_tmpl_method)
+        tmplUrl = findViewById(R.id.input_tmpl_url)
+        tmplHeaders = findViewById(R.id.input_tmpl_headers)
+        tmplBody = findViewById(R.id.input_tmpl_body)
+        tmplVoice = findViewById(R.id.input_tmpl_voice)
+        tmplVoice.setText(TtsSettings.ttsVoice(this))
+        tmplMethod.setSimpleItems(arrayOf("POST", "GET"))
+        tmplMethod.setText(TtsSettings.tmplMethod(this), false)
+        tmplMethod.setOnItemClickListener { _, _, position, _ ->
+            TtsSettings.setTmplMethod(this, arrayOf("POST", "GET")[position])
+        }
+        tmplUrl.setText(TtsSettings.tmplUrl(this))
+        tmplHeaders.setText(TtsSettings.tmplHeaders(this))
+        tmplBody.setText(TtsSettings.tmplBody(this))
+        findViewById<MaterialButton>(R.id.btn_tmpl_preset_gptsovits).setOnClickListener {
+            tmplMethod.setText("POST", false)
+            TtsSettings.setTmplMethod(this, "POST")
+            tmplUrl.setText(
+                "http://192.168.31.57:9880/tts"
+            )
+            tmplHeaders.setText("{" + '"' + "Content-Type" + '"' + ": " + '"' + "application/json" + '"' + "}")
+            tmplBody.setText(
+                "{" +
+                    '"' + "text" + '"' + ": " + '"' + "{{text}}" + '"' + ", " +
+                    '"' + "text_lang" + '"' + ": " + '"' + "en" + '"' + ", " +
+                    '"' + "ref_audio_path" + '"' + ": " + '"' + "D:/ai/GPT-SoVITS-v2pro-20250604-nvidia50/参考音频.wav" + '"' + ", " +
+                    '"' + "prompt_text" + '"' + ": " + '"' + "参考音频里说的话" + '"' + ", " +
+                    '"' + "prompt_lang" + '"' + ": " + '"' + "en" + '"' + "}"
+            )
+            applyPresetVoice()
+            Toast.makeText(this, "已填入 GPT-SoVITS 模板，请把参考音频路径改成你自己的", Toast.LENGTH_LONG).show()
+        }
+        findViewById<MaterialButton>(R.id.btn_tmpl_preset_qwen).setOnClickListener {
+            tmplMethod.setText("POST", false)
+            TtsSettings.setTmplMethod(this, "POST")
+            tmplUrl.setText("http://192.168.31.57:8000/api/tts")
+            tmplHeaders.setText("{" + '"' + "Content-Type" + '"' + ": " + '"' + "application/json" + '"' + "}")
+            tmplBody.setText(
+                "{" +
+                    '"' + "voice" + '"' + ": " + '"' + "{{voice}}" + '"' + ", " +
+                    '"' + "text" + '"' + ": " + '"' + "{{text}}" + '"' + ", " +
+                    '"' + "language" + '"' + ": " + '"' + "Auto" + '"' + "}"
+            )
+            applyPresetVoice()
+            Toast.makeText(this, "已填入 Qwen3-TTS 模板，音色名改成服务端 voices/ 里的名字", Toast.LENGTH_LONG).show()
+        }
+
         previewText = findViewById(R.id.input_preview_text)
         voiceCustomBaseUrl = findViewById(R.id.input_voice_custom_base_url)
         voiceCustomKey = findViewById(R.id.input_voice_custom_api_key)
@@ -179,7 +233,7 @@ class TtsSettingsActivity : DockActivity() {
             }
             val base = voiceCustomBaseUrl.text?.toString()?.trim().orEmpty()
             if (base.isEmpty()) {
-                Toast.makeText(this, "请先填自定义语音接口的 Base URL", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "请先填 VoiceStudio 接口的 Base URL", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             val key = voiceCustomKey.text?.toString()?.trim().orEmpty()
@@ -308,6 +362,12 @@ class TtsSettingsActivity : DockActivity() {
             TtsSettings.setCloneMode(this, pickedCloneMode)
             TtsSettings.setCloneText(this, cloneTextInput.text?.toString()?.trim().orEmpty())
             TtsSettings.setAccent(this, pickedAccent)
+            TtsSettings.setTtsVoice(this, tmplVoice.text?.toString()?.trim().orEmpty())
+            TtsSettings.setTmplUrl(this, tmplUrl.text?.toString()?.trim().orEmpty())
+            TtsSettings.setTmplHeaders(this, tmplHeaders.text?.toString()?.trim().orEmpty())
+            TtsSettings.setTmplBody(this, tmplBody.text?.toString()?.trim().orEmpty())
+            val tmplMethodText = tmplMethod.text?.toString()?.trim()?.uppercase().orEmpty()
+            TtsSettings.setTmplMethod(this, if (tmplMethodText == "GET") "GET" else "POST")
             Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
         }
 
@@ -323,7 +383,7 @@ class TtsSettingsActivity : DockActivity() {
         }
         val base = voiceCustomBaseUrl.text?.toString()?.trim().orEmpty()
         if (base.isEmpty()) {
-            Toast.makeText(this, "请先填自定义语音接口的 Base URL", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先填 VoiceStudio 接口的 Base URL", Toast.LENGTH_SHORT).show()
             return
         }
         val config = TtsEngine.Config(
@@ -413,7 +473,7 @@ class TtsSettingsActivity : DockActivity() {
         }
         val base = voiceCustomBaseUrl.text?.toString()?.trim().orEmpty()
         if (base.isEmpty()) {
-            Toast.makeText(this, "请先填自定义语音接口的 Base URL", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先填 VoiceStudio 接口的 Base URL", Toast.LENGTH_SHORT).show()
             return
         }
         val config = TtsEngine.Config(
@@ -467,6 +527,8 @@ class TtsSettingsActivity : DockActivity() {
             if (current == TtsEngine.PROVIDER_VOICE_CUSTOM) View.VISIBLE else View.GONE
         groupYoudao.visibility =
             if (current == TtsEngine.PROVIDER_YOUDAO) View.VISIBLE else View.GONE
+        groupTemplate.visibility =
+            if (current == TtsEngine.PROVIDER_TEMPLATE) View.VISIBLE else View.GONE
 
         providerDesc.text = when (current) {
             TtsEngine.PROVIDER_FOLLOW -> "复用「语言模型」页里的 Base URL / Key 调 /audio/speech。"
@@ -475,6 +537,8 @@ class TtsSettingsActivity : DockActivity() {
             TtsEngine.PROVIDER_BAIDU -> "百度翻译的免费发音接口，国内可直连，无需任何配置。"
             TtsEngine.PROVIDER_GOOGLE -> "Google 翻译语音，通常需要代理，无需任何配置。"
             TtsEngine.PROVIDER_YOUDAO -> "有道真人发音，短单词效果最好，可选美音 / 英音。"
+            TtsEngine.PROVIDER_TEMPLATE ->
+                "自己填写请求：方法 / URL / 请求头 / 请求体，占位符 {{text}}、{{text_url}}、{{text_base64}}、{{voice}}、{{model}}、{{apiKey}}；响应直接当音频解码。"
             else -> ""
         }
 
@@ -495,6 +559,12 @@ class TtsSettingsActivity : DockActivity() {
         groupNote.visibility = if (note == null) View.GONE else View.VISIBLE
 
         applyPreviewSample(current)
+    }
+
+    /** 预设只把明显无效的默认音色（空 / alloy）替换成示例音色。 */
+    private fun applyPresetVoice() {
+        val v = tmplVoice.text?.toString()?.trim().orEmpty()
+        if (v.isEmpty() || v.equals("alloy", ignoreCase = true)) tmplVoice.setText("demo")
     }
 
     private fun isDeepSeekFollow(): Boolean =
@@ -685,6 +755,18 @@ class TtsSettingsActivity : DockActivity() {
             cloneText = cloneTextInput.text?.toString()?.trim().orEmpty(),
             cloneMode = pickedCloneMode,
             cloneProfileId = TtsSettings.cloneProfileId(this)
+        )
+        TtsEngine.PROVIDER_TEMPLATE -> TtsEngine.Config(
+            provider = TtsEngine.PROVIDER_TEMPLATE,
+            baseUrl = "",
+            apiKey = "",
+            model = ttsModel.text?.toString()?.trim().orEmpty(),
+            voice = tmplVoice.text?.toString()?.trim().orEmpty(),
+            accent = pickedAccent,
+            tmplMethod = tmplMethod.text?.toString()?.trim()?.uppercase().orEmpty().ifEmpty { "POST" },
+            tmplUrl = tmplUrl.text?.toString()?.trim().orEmpty(),
+            tmplHeaders = tmplHeaders.text?.toString()?.trim().orEmpty(),
+            tmplBody = tmplBody.text?.toString()?.trim().orEmpty()
         )
         else -> TtsEngine.Config(
             provider = pickedProvider,

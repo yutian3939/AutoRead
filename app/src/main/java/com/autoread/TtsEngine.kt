@@ -22,8 +22,11 @@ object TtsEngine {
     /** 跟随语言模型：复用 /chat/completions 那套 Base URL / Key；DeepSeek 走 /tools/tts，其它走 /audio/speech。 */
     const val PROVIDER_FOLLOW = "follow"
 
-    /** 自定义语音接口：单独的 Base URL / Key，支持随请求附带参考音频做声音克隆。 */
+    /** VoiceStudio 语音接口：单独的 Base URL / Key，支持随请求附带参考音频做声音克隆。 */
     const val PROVIDER_VOICE_CUSTOM = "custom"
+
+    /** 自定义模板：由用户填写完整的 HTTP 请求模板（方法 / URL / 请求头 / 请求体）。 */
+    const val PROVIDER_TEMPLATE = "tmpl"
 
     const val PROVIDER_AUTO = "auto"
     const val PROVIDER_BAIDU = "baidu"
@@ -35,6 +38,7 @@ object TtsEngine {
         PROVIDER_GLOBAL,
         PROVIDER_FOLLOW,
         PROVIDER_VOICE_CUSTOM,
+        PROVIDER_TEMPLATE,
         PROVIDER_AUTO,
         PROVIDER_BAIDU,
         PROVIDER_GOOGLE,
@@ -44,7 +48,8 @@ object TtsEngine {
     val PROVIDER_LABELS = listOf(
         "使用全局配置（默认）",
         "跟随语言模型（/audio/speech 或 DeepSeek /tools/tts）",
-        "自定义语音接口（支持声音克隆）",
+        "VoiceStudio 语音接口（声音克隆）",
+        "自定义模板（自己写请求）",
         "自动（跟随语言模型 → 有道 → 百度 → Google）",
         "百度翻译（国内可用，免费）",
         "Google 翻译（需代理）",
@@ -81,7 +86,15 @@ object TtsEngine {
         /** 克隆方式，见 [CLONE_MODE_REQUEST] / [CLONE_MODE_PROFILE]。 */
         val cloneMode: String = CLONE_MODE_REQUEST,
         /** 服务端档案模式下已建好的 voice profile id。 */
-        val cloneProfileId: String = ""
+        val cloneProfileId: String = "",
+        /** 自定义模板：请求方法（GET / POST）。 */
+        val tmplMethod: String = "POST",
+        /** 自定义模板：URL，支持 {{text}} / {{text_url}} / {{voice}} / {{model}} / {{apiKey}}。 */
+        val tmplUrl: String = "",
+        /** 自定义模板：请求头，JSON 对象或每行 Key: Value。 */
+        val tmplHeaders: String = "",
+        /** 自定义模板：请求体（POST 时发送），同样支持占位符。 */
+        val tmplBody: String = ""
     ) {
         /** 用于音频缓存文件名，区分不同方案/模型/音色/克隆样本。 */
         val cacheTag: String
@@ -91,8 +104,11 @@ object TtsEngine {
                     cloneAudio.isBlank() -> "none"
                     else -> "c" + (cloneAudio.hashCode().toUInt().toString(16))
                 }
+                val tmplTag = if (provider == PROVIDER_TEMPLATE) {
+                    "_t" + (tmplUrl.hashCode().toUInt().toString(16))
+                } else ""
                 val raw = "${provider}_${voice.ifBlank { "default" }}_" +
-                    "${model.ifBlank { "m" }}_a${accent}_$cloneTag"
+                    "${model.ifBlank { "m" }}_a${accent}_$cloneTag$tmplTag"
                 return raw.replace(Regex("[^A-Za-z0-9_-]"), "_")
             }
     }
@@ -137,8 +153,12 @@ object TtsEngine {
                 apiTts(context, input, config)
             }
             PROVIDER_VOICE_CUSTOM -> {
-                log("TTS 方案：自定义语音接口（${config.source}）")
+                log("TTS 方案：VoiceStudio 语音接口（${config.source}）")
                 apiTts(context, input, config)
+            }
+            PROVIDER_TEMPLATE -> {
+                log("TTS 方案：自定义模板（${config.source}）")
+                templateTts(context, input, config)
             }
             PROVIDER_BAIDU -> {
                 log("TTS 方案：百度翻译（${config.source}）")
@@ -247,7 +267,7 @@ object TtsEngine {
                 val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
                 log("tts 接口 HTTP $code：${err.take(160)}")
                 if (code == 401 || code == 403) {
-                    log("鉴权失败或该地址不提供语音服务：检查「自定义语音接口」的 Base URL / Key / PIN")
+                    log("鉴权失败或该地址不提供语音服务：检查「VoiceStudio 语音接口」的 Base URL / Key / PIN")
                 }
                 return null
             }
@@ -257,6 +277,89 @@ object TtsEngine {
             log("tts 请求失败：${it.message}")
             null
         }
+    }
+
+    /**
+     * 自定义模板：按用户填写的「方法 / URL / 请求头 / 请求体」发请求，响应按音频解码。
+     *
+     * 占位符：{{text}} 原文、{{text_url}} URL 编码、{{text_base64}} Base64（UTF-8）、
+     * {{voice}}、{{model}}、{{apiKey}}。
+     */
+    private fun templateTts(context: Context, text: String, config: Config): ShortArray? = runCatching {
+        val urlText = renderTemplate(config.tmplUrl, text, config).trim()
+        if (urlText.isEmpty()) {
+            log("自定义模板：URL 为空")
+            return null
+        }
+        val method = config.tmplMethod.trim().uppercase().ifEmpty { "POST" }
+        val url = URL(urlText)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000
+            readTimeout = 60000
+            requestMethod = method
+        }
+        val headers = parseHeaders(config.tmplHeaders)
+        headers.forEach { (k, v) -> conn.setRequestProperty(k, renderTemplate(v, text, config)) }
+        if (headers.keys.none { it.equals("Content-Type", true) }) {
+            conn.setRequestProperty("Content-Type", "application/json")
+        }
+        if (config.apiKey.isNotBlank() && headers.keys.none { it.equals("Authorization", true) }) {
+            conn.setRequestProperty("Authorization", "Bearer ${config.apiKey}")
+        }
+        val body = renderTemplate(config.tmplBody, text, config)
+        if (method != "GET" && body.isNotEmpty()) {
+            conn.doOutput = true
+            conn.outputStream.use { it.write(body.toByteArray()) }
+        }
+        log("自定义模板：$method $urlText（请求体 ${body.length} 字符）")
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+            log("自定义模板 HTTP $code：${err.take(200)}")
+            return null
+        }
+        val bytes = conn.inputStream.use { it.readBytes() }
+        if (bytes.isEmpty()) {
+            log("自定义模板：响应为空")
+            return null
+        }
+        val isJson = bytes.size > 1 && bytes[0].toInt() == 0x7B // "{"
+        if (isJson) {
+            log("自定义模板：响应是 JSON，不是音频：${String(bytes).take(160)}")
+            return null
+        }
+        log("自定义模板：收到音频 ${bytes.size} 字节")
+        decodeMp3(bytes, "tmpl")
+    }.getOrElse {
+        log("自定义模板请求失败：${it.message}")
+        null
+    }
+
+    private fun renderTemplate(template: String, text: String, config: Config): String =
+        template
+            .replace("{{text_url}}", java.net.URLEncoder.encode(text, "UTF-8"))
+            .replace("{{text_base64}}", android.util.Base64.encodeToString(text.toByteArray(), android.util.Base64.NO_WRAP))
+            .replace("{{text}}", text)
+            .replace("{{voice}}", config.voice)
+            .replace("{{model}}", config.model)
+            .replace("{{apiKey}}", config.apiKey)
+
+    /** 请求头：优先按 JSON 对象解析，失败则按每行 Key: Value。 */
+    private fun parseHeaders(raw: String): Map<String, String> {
+        val s = raw.trim()
+        if (s.isEmpty()) return emptyMap()
+        runCatching {
+            val obj = JSONObject(s)
+            val out = LinkedHashMap<String, String>()
+            obj.keys().forEach { k -> out[k] = obj.optString(k) }
+            return out
+        }
+        val out = LinkedHashMap<String, String>()
+        s.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+            val i = line.indexOf(':')
+            if (i > 0) out[line.substring(0, i).trim()] = line.substring(i + 1).trim()
+        }
+        return out
     }
 
     private val DEEPSEEK_VOICES = setOf("stella", "tide")
