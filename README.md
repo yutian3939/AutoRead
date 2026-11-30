@@ -55,7 +55,7 @@ Android 上的**免 root 自动化工具**：通过 Shizuku 提权 + 无障碍 +
 
 ## 安装
 
-1. 下载 Release 中的 `AutoRead-v1.2.0.apk` 安装
+1. 下载 Release 中的 `AutoRead-v1.3.0.apk` 安装
 2. 启动 Shizuku 并授权 AutoRead
 3. 在 App 内逐项完成：Shizuku 授权 → 无障碍服务 → 悬浮窗权限 → 电池无限制
 4. 打开学习通对应页面，回到 AutoRead 点对应流程的「开始」
