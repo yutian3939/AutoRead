@@ -445,6 +445,8 @@ class OverlayService : Service() {
         setStatus(true)
         appendLog("开始：${task.title}")
         task.start(applicationContext)
+        // 开始后自动收起成悬浮球，避免挡住学习通页面
+        setCollapsed(true)
     }
 
     private fun stopAll() {
