@@ -69,6 +69,40 @@ object ParagraphRunner {
         runCatching { ctx.startForegroundService(Intent(ctx, KeepAliveService::class.java)) }
         log("段落朗读启动：请把学习通「段落跟读」页切到前台")
 
+        // 启动时录音面板还开着（上次中断）：按当前状态继续，不回到初始状态
+        AutoAccessibilityService.instance?.let { s0 ->
+            when (detect(s0)) {
+                Step.PAUSED, Step.RECORDING -> {
+                    log("检测到录音已暂停/录音中，直接继续完成上传")
+                    if (runStateMachine(ctx, s0, ShortArray(0), 0)) {
+                        log("完成：已上传，请手动点「智能测评」并提交")
+                        finish()
+                        return
+                    }
+                    log("继续失败，删除这段录音后重来")
+                    closeRecorderPanel(ctx, s0)
+                }
+                Step.CONFIRM_OK -> {
+                    log("启动时已是替换确认弹窗，点「确认」收尾")
+                    tapConfirmReplace(ctx, s0)
+                    sleep(1500)
+                    finish()
+                    return
+                }
+                Step.CONFIRM -> {
+                    log("删除确认弹窗在，先点「取消」保留录音")
+                    findTextAnywhere(s0, "取消")?.let { activate(ctx, s0, it) }
+                    sleep(1500)
+                }
+                Step.PANEL_IDLE -> {
+                    log("面板是空录音状态，删除后从页面重新开始")
+                    closeRecorderPanel(ctx, s0)
+                    sleep(1000)
+                }
+                else -> {}
+            }
+        }
+
         val svc = waitForPage(ctx)
         if (!running) return
         if (svc == null) {
@@ -122,12 +156,14 @@ object ParagraphRunner {
                     if (waited % 5000 == 0) log("等待切换到学习通页面…")
                 } else if (findText(svc.rootInActiveWindow, "跟读文本") != null) {
                     return svc
+                } else if (detect(svc) == Step.CONFIRM_OK || detect(svc) == Step.CONFIRM) {
+                    return svc
                 } else if (inRecorderPanel(svc)) {
                     log("录音面板残留，尝试用控件关闭")
                     closeRecorderPanel(ctx, svc)
                     sleep(1500)
                 } else if (dismissPopup(svc)) {
-                    // 系统弹窗（如「剪贴板内容已更新」）挡住了页面，点掉后再等一轮
+                    // 只有剪贴板之类的系统弹窗算干扰，点掉再来一轮
                 }
             } else {
                 if (waited % 6000 == 0) log("等待无障碍服务连接…")
@@ -154,6 +190,8 @@ object ParagraphRunner {
             if (del != null) {
                 log("点「删除」丢弃这段录音")
                 activate(ctx, svc, del)
+                sleep(1200)
+                confirmDialog(ctx, svc)
                 sleep(1500)
                 return !inRecorderPanel(svc)
             }
@@ -173,6 +211,22 @@ object ParagraphRunner {
             return false
         }
         return !inRecorderPanel(svc)
+    }
+
+    /** 删除录音这类操作会有二次确认弹窗，点掉确定。 */
+    private fun confirmDialog(ctx: Context, svc: AutoAccessibilityService): Boolean {
+        val labels = listOf("确定", "确认", "删除", "是", "继续")
+        for (w in svc.windows) {
+            if (pkgOf(w) != CHAOXING_PACKAGE) continue
+            for (t in labels) {
+                val btn = findText(w.root, t) ?: continue
+                log("点确认弹窗「$t」")
+                activate(ctx, svc, btn)
+                sleep(1200)
+                return true
+            }
+        }
+        return false
     }
 
     /** 是否停在录音面板（AudioRecordActivity）里。 */
@@ -199,16 +253,25 @@ object ParagraphRunner {
     // ---------------------------------------------------------------- flow
 
     /** 页面/面板当前处于哪一步。 */
-    private enum class Step { PAGE, PANEL_IDLE, RECORDING, PAUSED, RESULT, POPUP, UNKNOWN }
+    private enum class Step { PAGE, PANEL_IDLE, RECORDING, PAUSED, RESULT, POPUP, CONFIRM, CONFIRM_OK, UNKNOWN }
 
     private fun detect(svc: AutoAccessibilityService): Step {
-        val root = svc.rootInActiveWindow ?: return Step.UNKNOWN
-        if (findText(root, "知道了") != null) return Step.POPUP
-        if (findText(root, "点击暂停录音") != null) return Step.RECORDING
-        if (findText(root, "点击继续") != null) return Step.PAUSED
-        if (findText(root, "点击录音") != null) return Step.PANEL_IDLE
-        if (findText(root, "重新录制") != null || findText(root, "智能测评") != null) return Step.RESULT
-        if (findText(root, "跟读文本") != null) return Step.PAGE
+        // 弹窗可能在独立窗口里，必须跨所有学习通窗口找
+        // 确认替换弹窗：按钮行是单个 TextView「确认取消」（点击按左右半边区分）
+        if (findTextAllWindows(svc, "确认取消") != null ||
+            findTextContainsAllWindows(svc, "确认替换") != null
+        ) return Step.CONFIRM_OK
+        if (findTextAllWindows(svc, "取消") != null && findTextAllWindows(svc, "删除") != null) {
+            return Step.CONFIRM
+        }
+        if (findTextAllWindows(svc, "知道了") != null) return Step.POPUP
+        if (findTextAnywhere(svc, RECORDING) != null) return Step.RECORDING
+        if (findTextAnywhere(svc, RECORD_PAUSED) != null) return Step.PAUSED
+        if (findTextAnywhere(svc, RECORD_IDLE) != null) return Step.PANEL_IDLE
+        if (findTextAnywhere(svc, "重新录制") != null ||
+            findTextAnywhere(svc, "智能测评") != null
+        ) return Step.RESULT
+        if (findTextAnywhere(svc, "跟读文本") != null) return Step.PAGE
         return Step.UNKNOWN
     }
 
@@ -224,6 +287,7 @@ object ParagraphRunner {
     ): Boolean {
         var injected = false
         var uploaded = false
+        var uploadedAt = 0L
         var dumpedPaused = false
         var stuckIdle = 0
         val deadline = System.currentTimeMillis() + 6 * 60_000
@@ -239,14 +303,35 @@ object ParagraphRunner {
             when (step) {
                 Step.POPUP -> dismissPopup(cur)
 
+                Step.CONFIRM -> {
+                    log("点确认弹窗的「删除」")
+                    findTextAnywhere(cur, "删除")?.let { activate(ctx, cur, it) }
+                    sleep(1500)
+                }
+
+                Step.CONFIRM_OK -> {
+                    log("检测到替换确认弹窗（流程最后一步），点「确认」")
+                    tapConfirmReplace(ctx, cur)
+                    sleep(2000)
+                    log("流程结束：已确认替换上传")
+                    return true
+                }
+
                 Step.RESULT -> {
                     if (uploaded) {
-                        log("上传完成")
-                        return true
+                        // 上传后还会弹「确认替换」，等它出现并点掉再算完成
+                        val waited = System.currentTimeMillis() - uploadedAt
+                        if (uploadedAt > 0 && waited < 12_000) {
+                            sleep(1000)
+                        } else {
+                            log("上传完成")
+                            return true
+                        }
+                    } else {
+                        log("页面已有录音，点「重新录制」")
+                        findTextAnywhere(cur, "重新录制")?.let { activate(ctx, cur, it) }
+                        sleep(1800)
                     }
-                    log("页面已有录音，点「重新录制」")
-                    findText(cur.rootInActiveWindow, "重新录制")?.let { activate(ctx, cur, it) }
-                    sleep(1800)
                 }
 
                 Step.PAGE -> {
@@ -289,8 +374,10 @@ object ParagraphRunner {
 
                 Step.RECORDING -> {
                     if (!injected) {
-                        sleep(500)
-                        MicInjector.playPcm(pcm)
+                        if (pcm.isNotEmpty()) {
+                            sleep(500)
+                            MicInjector.playPcm(pcm)
+                        }
                         injected = true
                         log("注入音频，录制 ${audioMs + 2000}ms 后暂停")
                         sleep(audioMs + 2000)
@@ -309,6 +396,7 @@ object ParagraphRunner {
                         log("点「上传」")
                         activate(ctx, cur, up)
                         uploaded = true
+                        uploadedAt = System.currentTimeMillis()
                         sleep(3000)
                     } else if (!dumpedPaused) {
                         dumpedPaused = true
@@ -452,6 +540,50 @@ object ParagraphRunner {
         return null
     }
 
+    /** 「确认取消」是合并的一个 TextView，确认在右半边，按 3/4 处点。 */
+    private fun tapConfirmReplace(ctx: Context, svc: AutoAccessibilityService): Boolean {
+        val node = findTextAllWindows(svc, "确认取消") ?: run {
+            log("找不到「确认取消」按钮控件")
+            return false
+        }
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0) return false
+        // 右半边是「确认」
+        val x = r.left + r.width() * 3 / 4
+        val y = r.centerY()
+        var ok = tap(svc, x.toFloat(), y.toFloat())
+        if (!ok) ok = shellTap(ctx, x, y)
+        log("点「确认」@($x,$y) ok=$ok")
+        return ok
+    }
+
+    /** 跨所有窗口按「包含」找文本（消息很长，精确匹配不到）。 */
+    private fun findTextContainsAllWindows(svc: AutoAccessibilityService, text: String): AccessibilityNodeInfo? {
+        for (w in svc.windows) {
+            findContains(w.root, text)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findContains(node: AccessibilityNodeInfo?, text: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val t = node.text?.toString().orEmpty()
+        if (t.contains(text) && node.isVisibleToUser) return node
+        for (i in 0 until node.childCount) {
+            findContains(node.getChild(i), text)?.let { return it }
+        }
+        return null
+    }
+
+    /** 跨所有窗口找文本（确认弹窗可能是独立窗口，包名不一定是学习通）。 */
+    private fun findTextAllWindows(svc: AutoAccessibilityService, text: String): AccessibilityNodeInfo? {
+        for (w in svc.windows) {
+            findText(w.root, text)?.let { return it }
+        }
+        return null
+    }
+
     /** 在所有学习通窗口里找文本（录音面板底部按钮可能在独立子窗口）。 */
     private fun findTextAnywhere(svc: AutoAccessibilityService, text: String): AccessibilityNodeInfo? {
         for (w in svc.windows) {
@@ -496,24 +628,34 @@ object ParagraphRunner {
         log("点录音按钮 @($x,$y) 手势=$ok")
     }
 
-    /** 执行点击：坐标取自控件 bounds；优先用 Shizuku shell 的 input tap（比无障碍手势可靠）。 */
+    /** 执行点击：先 ACTION_CLICK（WebView 里命中率最高），再手势，最后 shell。 */
     private fun activate(ctx: Context, svc: AutoAccessibilityService, node: AccessibilityNodeInfo): Boolean {
-        val r = Rect()
-        node.getBoundsInScreen(r)
-        if (r.width() > 0 && r.height() > 0) {
-            if (shellTap(ctx, r.centerX(), r.centerY())) {
-                log("shell 点击 @(${r.centerX()},${r.centerY()})")
-                return true
-            }
-        }
         var n: AccessibilityNodeInfo? = node
         var depth = 0
         while (n != null && depth < 6) {
-            if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            n = n.parent; depth++
+            if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                log("无障碍点击")
+                return true
+            }
+            n = n.parent
+            depth++
         }
-        return r.width() > 0 && tap(svc, r.centerX().toFloat(), r.centerY().toFloat())
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        val x = r.centerX().toFloat()
+        val y = r.centerY().toFloat()
+        if (tap(svc, x, y)) {
+            log("手势点击 @(${x.toInt()},${y.toInt()})")
+            return true
+        }
+        if (shellTap(ctx, r.centerX(), r.centerY())) {
+            log("shell 点击 @(${r.centerX()},${r.centerY()})")
+            return true
+        }
+        return false
     }
+
 
     /** 用 Shizuku shell 执行 input tap。 */
     private fun shellTap(ctx: Context, x: Int, y: Int): Boolean = runCatching {
