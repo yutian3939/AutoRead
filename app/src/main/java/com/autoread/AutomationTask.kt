@@ -24,7 +24,8 @@ interface AutomationTask {
 object TaskRegistry {
     val tasks: List<AutomationTask> = listOf(
         ChaoxingWordTask,
-        ChaoxingDialogueTask
+        ChaoxingDialogueTask,
+        ChaoxingParagraphTask
     )
 }
 
@@ -73,4 +74,28 @@ object ChaoxingWordTask : AutomationTask {
     override fun removeLogListener(listener: (String) -> Unit) = Runner.removeLogListener(listener)
 
     override fun recentLogs(): List<String> = Runner.recentLogLines()
+}
+
+/** 学习通「段落朗读」：整段 TTS 注入录音，录完点「上传」，智能测评/提交留给用户。 */
+object ChaoxingParagraphTask : AutomationTask {
+    override val id: String = "chaoxing-paragraph"
+    override val title: String = "学习通 · 段落朗读"
+    override val description: String =
+        "读取整段英文，TTS 注入麦克风录完整段后自动点「上传」；智能测评和提交留给手动"
+
+    override fun isRunning(): Boolean = ParagraphRunner.isRunning()
+
+    override fun start(context: Context) {
+        ParagraphRunner.start(context)
+    }
+
+    override fun stop() {
+        ParagraphRunner.stop()
+    }
+
+    override fun addLogListener(listener: (String) -> Unit) = ParagraphRunner.addLogListener(listener)
+
+    override fun removeLogListener(listener: (String) -> Unit) = ParagraphRunner.removeLogListener(listener)
+
+    override fun recentLogs(): List<String> = ParagraphRunner.recentLogLines()
 }

@@ -222,7 +222,7 @@ object Runner {
         return false
     }
 
-    private fun ensureEngine(ctx: Context): Boolean {
+    fun ensureEngine(ctx: Context): Boolean {
         // 麦克风已经部署过：写 PCM 不需要 shell 身份，不必再跑 instrumentation。
         // 反复提权会解绑无障碍服务，而 MIUI/HyperOS 上重绑经常不生效（表现为“无障碍服务未连接”）。
         if (MicInjector.isDeployed) {
@@ -864,7 +864,7 @@ object Runner {
     @Volatile
     private var lastEnsureA11y = 0L
 
-    private fun ensureAccessibility(ctx: Context) {
+    fun ensureAccessibility(ctx: Context) {
         val now = System.currentTimeMillis()
         if (now - lastEnsureA11y < 4000) return
         lastEnsureA11y = now

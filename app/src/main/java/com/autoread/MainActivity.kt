@@ -66,10 +66,10 @@ class MainActivity : DockActivity() {
             },
             onLog = { task -> showLog(task) },
             onOpen = { task ->
-                val target = if (task.id == "chaoxing-dialogue") {
-                    DialogueSettingsActivity::class.java
-                } else {
-                    SettingsActivity::class.java
+                val target = when (task.id) {
+                    "chaoxing-dialogue" -> DialogueSettingsActivity::class.java
+                    "chaoxing-paragraph" -> TtsSettingsActivity::class.java
+                    else -> SettingsActivity::class.java
                 }
                 startActivity(Intent(this, target).putExtra("task_id", task.id))
             }
@@ -77,6 +77,18 @@ class MainActivity : DockActivity() {
         findViewById<RecyclerView>(R.id.task_list).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = this@MainActivity.adapter
+        }
+
+        // 调试入口：am start -n com.autoread/.MainActivity --es autorun paragraph
+        when (intent?.getStringExtra("autorun")) {
+            "paragraph" -> {
+                toast("自动启动：段落朗读")
+                ParagraphRunner.start(this)
+            }
+            "dialogue" -> {
+                toast("自动启动：情景对话")
+                DialogueRunner.start(this)
+            }
         }
 
         findViewById<MaterialButton>(R.id.btn_shizuku).setOnClickListener {

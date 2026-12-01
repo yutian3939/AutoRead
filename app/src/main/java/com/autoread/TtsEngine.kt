@@ -327,7 +327,8 @@ object TtsEngine {
         val url = URL(urlText)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 15000
-            readTimeout = 60000
+            // 段落朗读这类长文本，本地 TTS 首次合成要重编译，可能要几分钟
+            readTimeout = 240000
             requestMethod = method
         }
         val headers = parseHeaders(config.tmplHeaders)

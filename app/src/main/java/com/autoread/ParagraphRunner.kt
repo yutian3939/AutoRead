@@ -1,0 +1,566 @@
+package com.autoread
+
+import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
+import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
+
+/**
+ * 自动完成学习通「段落跟读」。
+ *
+ * 流程（用户确认）：
+ *  1. 页面有「跟读文本」+「开始跟读」
+ *  2. 读取整段英文 → TTS 合成
+ *  3. 点「开始跟读」→ 录音面板里点红圈开始录音
+ *  4. 注入合成音频（录音时长 = 音频长度 + 余量）
+ *  5. 点红圈暂停 → 点「上传」
+ *  6. 到此结束：智能测评 / 提交 留给用户手动
+ *
+ * 页面上已有录音（显示「重新录制」）时，先点「重新录制」重新录。
+ */
+object ParagraphRunner {
+    private const val TAG = "AutoRead.Paragraph"
+    private const val CHAOXING_PACKAGE = "com.chaoxing.mobile"
+    private const val RECORD_IDLE = "点击录音"
+    private const val RECORDING = "点击暂停录音"
+    private const val RECORD_PAUSED = "点击继续"
+    private const val UPLOAD = "上传"
+
+    @Volatile
+    private var running = false
+
+    private var thread: Thread? = null
+
+    fun isRunning(): Boolean = running
+
+    fun recentLogLines(): List<String> = LogBus.recentLines()
+
+    fun addLogListener(listener: (String) -> Unit) = LogBus.addListener(listener)
+
+    fun removeLogListener(listener: (String) -> Unit) = LogBus.removeListener(listener)
+
+    fun start(context: Context) {
+        if (running) return
+        running = true
+        thread = Thread({ loop(context.applicationContext) }, "paragraph-runner").apply { start() }
+    }
+
+    fun stop() {
+        running = false
+        log("已停止")
+    }
+
+    // ---------------------------------------------------------------- main
+
+    private fun loop(ctx: Context) {
+      try {
+        loopInner(ctx)
+      } catch (t: Throwable) {
+        log("运行异常：${t.message}")
+      } finally {
+        running = false
+      }
+    }
+
+    private fun loopInner(ctx: Context) {
+        runCatching { ctx.startForegroundService(Intent(ctx, KeepAliveService::class.java)) }
+        log("段落朗读启动：请把学习通「段落跟读」页切到前台")
+
+        val svc = waitForPage(ctx)
+        if (!running) return
+        if (svc == null) {
+            log("没找到「段落跟读」页（需要页面上有「跟读文本」），停止")
+            finish()
+            return
+        }
+
+        val paragraph = readParagraph(svc)
+        if (paragraph.isNullOrBlank()) {
+            log("没读到跟读文本，停止")
+            finish()
+            return
+        }
+        log("跟读文本 ${paragraph.length} 字符：${paragraph.take(60)}…")
+
+        val config = TtsEngine.resolve(ctx, TtsSettings.provider(ctx))
+        log("TTS 方案：${config.provider}（${config.source}）")
+        val pcm = TtsEngine.synthesize(ctx, paragraph, config)
+        if (pcm == null || pcm.isEmpty()) {
+            log("TTS 合成失败（可到 TTS 页测试或换方案），停止")
+            finish()
+            return
+        }
+        val audioMs = pcm.size * 1000L / MicInjector.SAMPLE_RATE
+        log("TTS 就绪：${pcm.size} 采样（约 ${audioMs / 1000} 秒）")
+
+        // 先准备好虚拟麦，再操作页面（提权会打断界面）
+        if (!Runner.ensureEngine(ctx)) {
+            finish()
+            return
+        }
+
+        val ok = runStateMachine(ctx, svc, pcm, audioMs)
+        if (ok) log("完成：已上传，请手动点「智能测评」并提交")
+        else log("没有完成上传，请检查页面状态")
+        finish()
+    }
+
+    private fun finish() {
+        running = false
+    }
+
+    /** 等无障碍连接、切到学习通、并出现「跟读文本」。 */
+    private fun waitForPage(ctx: Context): AutoAccessibilityService? {
+        var waited = 0
+        while (running && waited < 60_000) {
+            val svc = AutoAccessibilityService.instance
+            if (svc != null) {
+                if (!isChaoxing(svc)) {
+                    if (waited % 5000 == 0) log("等待切换到学习通页面…")
+                } else if (findText(svc.rootInActiveWindow, "跟读文本") != null) {
+                    return svc
+                } else if (inRecorderPanel(svc)) {
+                    log("录音面板残留，尝试用控件关闭")
+                    closeRecorderPanel(ctx, svc)
+                    sleep(1500)
+                } else if (dismissPopup(svc)) {
+                    // 系统弹窗（如「剪贴板内容已更新」）挡住了页面，点掉后再等一轮
+                }
+            } else {
+                if (waited % 6000 == 0) log("等待无障碍服务连接…")
+                // 重新绑定无障碍（重装应用后经常需要）
+                if (waited % 3000 == 0) Runner.ensureAccessibility(ctx)
+            }
+            if (svc != null && svc.windows.isEmpty()) {
+                if (waited % 4000 == 0) {
+                    log("无障碍没有窗口，尝试重绑")
+                    Runner.ensureAccessibility(ctx)
+                }
+            }
+            sleep(500)
+            waited += 500
+        }
+        return null
+    }
+
+    /** 关掉残留的录音面板：idle→点红圈开始，recording→点红圈暂停，paused→点「删除」。 */
+    private fun closeRecorderPanel(ctx: Context, svc: AutoAccessibilityService): Boolean {
+        repeat(8) {
+            val root = svc.rootInActiveWindow ?: return false
+            val del = findText(root, "删除")
+            if (del != null) {
+                log("点「删除」丢弃这段录音")
+                activate(ctx, svc, del)
+                sleep(1500)
+                return !inRecorderPanel(svc)
+            }
+            val rec = findText(root, RECORD_PAUSED) ?: findText(root, RECORDING)
+            if (rec != null) {
+                log("录音中/暂停，先点红圈")
+                findClickableImageView()?.let { activate(ctx, svc, it) }
+                sleep(1500)
+                return@repeat
+            }
+            if (findText(root, RECORD_IDLE) != null) {
+                log("面板 idle，点红圈开始再暂停")
+                findClickableImageView()?.let { activate(ctx, svc, it) }
+                sleep(1800)
+                return@repeat
+            }
+            return false
+        }
+        return !inRecorderPanel(svc)
+    }
+
+    /** 是否停在录音面板（AudioRecordActivity）里。 */
+    private fun inRecorderPanel(svc: AutoAccessibilityService): Boolean {
+        val root = svc.rootInActiveWindow ?: return false
+        return findText(root, RECORD_IDLE) != null ||
+            findText(root, RECORDING) != null ||
+            findText(root, RECORD_PAUSED) != null
+    }
+
+    /** 点掉常见的系统弹窗（剪贴板提示等），返回是否点过。 */
+    private fun dismissPopup(svc: AutoAccessibilityService): Boolean {
+        val root = svc.rootInActiveWindow ?: return false
+        val ok = findText(root, "知道了") ?: findText(root, "我知道了")
+        if (ok != null) {
+            log("点掉系统弹窗")
+            clickNode(svc, ok)
+            sleep(1200)
+            return true
+        }
+        return false
+    }
+
+    // ---------------------------------------------------------------- flow
+
+    /** 页面/面板当前处于哪一步。 */
+    private enum class Step { PAGE, PANEL_IDLE, RECORDING, PAUSED, RESULT, POPUP, UNKNOWN }
+
+    private fun detect(svc: AutoAccessibilityService): Step {
+        val root = svc.rootInActiveWindow ?: return Step.UNKNOWN
+        if (findText(root, "知道了") != null) return Step.POPUP
+        if (findText(root, "点击暂停录音") != null) return Step.RECORDING
+        if (findText(root, "点击继续") != null) return Step.PAUSED
+        if (findText(root, "点击录音") != null) return Step.PANEL_IDLE
+        if (findText(root, "重新录制") != null || findText(root, "智能测评") != null) return Step.RESULT
+        if (findText(root, "跟读文本") != null) return Step.PAGE
+        return Step.UNKNOWN
+    }
+
+    /**
+     * 状态机：每一步先看当前状态，再决定动作；状态没切换就重试，最多 40 轮。
+     * 这样录音面板残留、弹窗、点击没生效等情况都能自愈。
+     */
+    private fun runStateMachine(
+        ctx: Context,
+        svc: AutoAccessibilityService,
+        pcm: ShortArray,
+        audioMs: Long
+    ): Boolean {
+        var injected = false
+        var uploaded = false
+        var dumpedPaused = false
+        var stuckIdle = 0
+        val deadline = System.currentTimeMillis() + 6 * 60_000
+
+        while (running && System.currentTimeMillis() < deadline) {
+            val cur = AutoAccessibilityService.instance ?: svc
+            if (cur.windows.isEmpty()) {
+                Runner.ensureAccessibility(ctx)
+                sleep(1500)
+                continue
+            }
+            val step = detect(cur)
+            when (step) {
+                Step.POPUP -> dismissPopup(cur)
+
+                Step.RESULT -> {
+                    if (uploaded) {
+                        log("上传完成")
+                        return true
+                    }
+                    log("页面已有录音，点「重新录制」")
+                    findText(cur.rootInActiveWindow, "重新录制")?.let { activate(ctx, cur, it) }
+                    sleep(1800)
+                }
+
+                Step.PAGE -> {
+                    val mic = findByClassAndText("android.widget.Image", "record")
+                    if (mic == null) {
+                        log("找不到麦克风控件")
+                        dumpTree(cur)
+                        sleep(1500)
+                    } else {
+                        log("点麦克风控件")
+                        activate(ctx, cur, mic)
+                        sleep(1800)
+                    }
+                }
+
+                Step.PANEL_IDLE -> {
+                    // 只点一次，绝不因为状态没刷新就重复点（会开始→暂停来回切）
+                    log("点红圈开始录音")
+                    val btn = findClickableImageView()
+                    if (btn == null) {
+                        log("找不到红圈按钮")
+                        sleep(1500)
+                    } else {
+                        activate(ctx, cur, btn)
+                        sleep(3000)
+                        if (detect(cur) == Step.PANEL_IDLE) {
+                            stuckIdle++
+                            log("还是 idle（第 $stuckIdle 次），等界面刷新")
+                            sleep(2000)
+                            if (stuckIdle >= 3) {
+                                log("红圈点击无效，dump 控件后退出")
+                                dumpTree(cur)
+                                return false
+                            }
+                        } else {
+                            stuckIdle = 0
+                        }
+                    }
+                }
+
+                Step.RECORDING -> {
+                    if (!injected) {
+                        sleep(500)
+                        MicInjector.playPcm(pcm)
+                        injected = true
+                        log("注入音频，录制 ${audioMs + 2000}ms 后暂停")
+                        sleep(audioMs + 2000)
+                        log("暂停录音")
+                        findClickableImageView()?.let { activate(ctx, cur, it) }
+                        sleep(3000)
+                    } else {
+                        // 已经在录但没有注入标记（异常），直接等状态变化
+                        sleep(1000)
+                    }
+                }
+
+                Step.PAUSED -> {
+                    val up = findTextAnywhere(cur, UPLOAD)
+                    if (up != null) {
+                        log("点「上传」")
+                        activate(ctx, cur, up)
+                        uploaded = true
+                        sleep(3000)
+                    } else if (!dumpedPaused) {
+                        dumpedPaused = true
+                        log("暂停面板找不到「上传」，dump 控件：")
+                        dumpTree(cur)
+                        sleep(1500)
+                    } else {
+                        sleep(1500)
+                    }
+                }
+
+                Step.UNKNOWN -> sleep(1200)
+            }
+        }
+        log("状态机超时结束（uploaded=$uploaded）")
+        return uploaded
+    }
+
+    private fun readParagraph(svc: AutoAccessibilityService): String? {
+        val root = svc.rootInActiveWindow ?: return null
+        val texts = ArrayList<String>()
+        collectTexts(root, texts)
+        return texts
+            .filter { it.length > 60 && it.any { c -> c in 'a'..'z' || c in 'A'..'Z' } }
+            .filter { it.none { c -> c in CJK } }
+            .maxByOrNull { it.length }
+            ?.trim()
+    }
+
+    private fun collectTexts(node: AccessibilityNodeInfo?, out: MutableList<String>) {
+        if (node == null) return
+        node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        for (i in 0 until node.childCount) collectTexts(node.getChild(i), out)
+    }
+
+    /** 录音面板的红圈：唯一可点击的 ImageView（无 text/desc，但 clickable=true）。 */
+    private fun findClickableImageView(): AccessibilityNodeInfo? {
+        val svc = AutoAccessibilityService.instance ?: return null
+        for (w in svc.windows) {
+            if (pkgOf(w) != CHAOXING_PACKAGE) continue
+            findClickableImageViewIn(w.root)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findClickableImageViewIn(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.className?.toString() == "android.widget.ImageView" &&
+            node.isClickable && node.isVisibleToUser
+        ) return node
+        for (i in 0 until node.childCount) {
+            findClickableImageViewIn(node.getChild(i))?.let { return it }
+        }
+        return null
+    }
+
+    private fun pkgOf(w: android.view.accessibility.AccessibilityWindowInfo): String? =
+        runCatching { w.root?.packageName?.toString() }.getOrNull()
+
+    /** 多属性定位：类名 + 文本（WebView 的麦克风图标是 Image + text='record'）。 */
+    private fun findByClassAndText(cls: String, text: String): AccessibilityNodeInfo? {
+        val svc = AutoAccessibilityService.instance ?: return null
+        for (w in svc.windows) {
+            if (pkgOf(w) != CHAOXING_PACKAGE) continue
+            matchIn(w.root, cls, text)?.let { return it }
+        }
+        return null
+    }
+
+    private fun matchIn(node: AccessibilityNodeInfo?, cls: String, text: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.className?.toString() == cls && node.text?.toString() == text && node.isVisibleToUser) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            matchIn(node.getChild(i), cls, text)?.let { return it }
+        }
+        return null
+    }
+
+    /** 按 contentDescription 找控件（例如麦克风的 record）。 */
+    private fun findByDesc(desc: String): AccessibilityNodeInfo? {
+        val svc = AutoAccessibilityService.instance ?: return null
+        for (w in svc.windows) {
+            findDescIn(w.root, desc)?.let { return it }
+        }
+        return null
+    }
+
+    private fun findDescIn(node: AccessibilityNodeInfo?, desc: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.contentDescription?.toString() == desc && node.isVisibleToUser) return node
+        for (i in 0 until node.childCount) {
+            findDescIn(node.getChild(i), desc)?.let { return it }
+        }
+        return null
+    }
+
+    /** 调试：打印当前窗口所有可点击控件的属性。 */
+    private fun dumpTree(svc: AutoAccessibilityService) {
+        val root = svc.rootInActiveWindow ?: return
+        walkDump(root, 0)
+    }
+
+    private fun walkDump(node: AccessibilityNodeInfo?, depth: Int) {
+        if (node == null || depth > 40) return
+        val text = node.text?.toString().orEmpty()
+        val desc = node.contentDescription?.toString().orEmpty()
+        if (text.isNotEmpty() || desc.isNotEmpty() || node.isClickable) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            log("node ${"  ".repeat(depth)}cls=${node.className} text='$text' desc='$desc' click=${node.isClickable} bounds=[${r.left},${r.top}][${r.right},${r.bottom}]")
+        }
+        for (i in 0 until node.childCount) walkDump(node.getChild(i), depth + 1)
+    }
+
+    private fun findText(node: AccessibilityNodeInfo?, text: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val t = node.text?.toString()?.trim().orEmpty()
+        if (t == text || (text.length > 2 && t.contains(text) && t.length <= text.length + 6)) {
+            if (node.isVisibleToUser) return node
+        }
+        for (i in 0 until node.childCount) {
+            findText(node.getChild(i), text)?.let { return it }
+        }
+        return null
+    }
+
+    private fun waitForAny(
+        svc: AutoAccessibilityService,
+        timeoutMs: Long,
+        vararg texts: String
+    ): String? {
+        var waited = 0L
+        while (running && waited < timeoutMs) {
+            val root = svc.rootInActiveWindow
+            for (t in texts) if (findText(root, t) != null) return t
+            sleep(500)
+            waited += 500
+        }
+        return null
+    }
+
+    /** 在所有学习通窗口里找文本（录音面板底部按钮可能在独立子窗口）。 */
+    private fun findTextAnywhere(svc: AutoAccessibilityService, text: String): AccessibilityNodeInfo? {
+        for (w in svc.windows) {
+            if (pkgOf(w) != CHAOXING_PACKAGE) continue
+            findText(w.root, text)?.let { return it }
+        }
+        return null
+    }
+
+    private fun waitForText(
+        svc: AutoAccessibilityService,
+        text: String,
+        timeoutMs: Long
+    ): AccessibilityNodeInfo? {
+        var waited = 0L
+        while (running && waited < timeoutMs) {
+            findText(svc.rootInActiveWindow, text)?.let { return it }
+            sleep(500)
+            waited += 500
+        }
+        return null
+    }
+
+    private fun isChaoxing(svc: AutoAccessibilityService): Boolean =
+        svc.windows.any { win ->
+            runCatching { win.root?.packageName?.toString() }.getOrNull() == CHAOXING_PACKAGE
+        }
+
+    // ---------------------------------------------------------------- gesture
+
+    /** 录音面板：提示文字下方的按钮其实是文字上方约 180px 的红圈，按坐标点。 */
+    private fun tapRecorderButton(svc: AutoAccessibilityService, label: AccessibilityNodeInfo) {
+        val r = Rect()
+        label.getBoundsInScreen(r)
+        val x = r.centerX().toFloat()
+        val y = (r.centerY() - 180).toFloat()
+        val ok = tap(svc, x, y)
+        if (!ok) {
+            // 悬浮窗可能挡住了手势，退回无障碍点击
+            clickNode(svc, label)
+        }
+        log("点录音按钮 @($x,$y) 手势=$ok")
+    }
+
+    /** 执行点击：坐标取自控件 bounds；优先用 Shizuku shell 的 input tap（比无障碍手势可靠）。 */
+    private fun activate(ctx: Context, svc: AutoAccessibilityService, node: AccessibilityNodeInfo): Boolean {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() > 0 && r.height() > 0) {
+            if (shellTap(ctx, r.centerX(), r.centerY())) {
+                log("shell 点击 @(${r.centerX()},${r.centerY()})")
+                return true
+            }
+        }
+        var n: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (n != null && depth < 6) {
+            if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            n = n.parent; depth++
+        }
+        return r.width() > 0 && tap(svc, r.centerX().toFloat(), r.centerY().toFloat())
+    }
+
+    /** 用 Shizuku shell 执行 input tap。 */
+    private fun shellTap(ctx: Context, x: Int, y: Int): Boolean = runCatching {
+        val exec = com.indidevs.android.shellom.integrations.shizuku.ShizukuExecutor(autoRequestPermission = false)
+        kotlinx.coroutines.runBlocking { exec.execute("input tap $x $y") }.isSuccess
+    }.getOrElse { false }
+
+    /** 手势点控件中心（坐标来自控件 bounds，不写死）。 */
+    private fun tapAtNode(svc: AutoAccessibilityService, node: AccessibilityNodeInfo): Boolean {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        return tap(svc, r.centerX().toFloat(), r.centerY().toFloat())
+    }
+
+    /** 优先用无障碍点击（悬浮窗挡着也能点），失败再发手势。 */
+    private fun clickNode(svc: AutoAccessibilityService, node: AccessibilityNodeInfo): Boolean {
+        var n: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (n != null && depth < 6) {
+            if (n.isClickable && n.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            n = n.parent
+            depth++
+        }
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        return tap(svc, r.centerX().toFloat(), r.centerY().toFloat())
+    }
+
+    private fun tap(svc: AutoAccessibilityService, x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+        return svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    private fun sleep(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (_: InterruptedException) {
+        }
+    }
+
+    private fun log(msg: String) {
+        Log.i(TAG, msg)
+        LogBus.emit(msg)
+    }
+
+    private val CJK = "的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种开美总从无情己面最女但现前些所同日手又行意动方期它头经长儿回位分爱老因很给名法间斯知世什两次使身者被高已亲其进此话常与活正感".toSet()
+}
