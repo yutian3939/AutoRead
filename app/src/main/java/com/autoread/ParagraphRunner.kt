@@ -17,7 +17,7 @@ import android.view.accessibility.AccessibilityNodeInfo
  *  3. 点「开始跟读」→ 录音面板里点红圈开始录音
  *  4. 注入合成音频（录音时长 = 音频长度 + 余量）
  *  5. 点红圈暂停 → 点「上传」
- *  6. 到此结束：智能测评 / 提交 留给用户手动
+ *  6. 开了「自动提交」就顺带点页面「提交」并确认弹窗，否则留给用户手动
  *
  * 页面上已有录音（显示「重新录制」）时，先点「重新录制」重新录。
  */
@@ -75,7 +75,7 @@ object ParagraphRunner {
                 Step.PAUSED, Step.RECORDING -> {
                     log("检测到录音已暂停/录音中，直接继续完成上传")
                     if (runStateMachine(ctx, s0, ShortArray(0), 0)) {
-                        log("完成：已上传，请手动点「智能测评」并提交")
+                        log("完成：已上传")
                         finish()
                         return
                     }
@@ -119,7 +119,7 @@ object ParagraphRunner {
         }
         log("跟读文本 ${paragraph.length} 字符：${paragraph.take(60)}…")
 
-        val config = TtsEngine.resolve(ctx, TtsSettings.provider(ctx))
+        val config = TtsEngine.resolve(ctx, TaskSettings.paragraphTtsProvider(ctx))
         log("TTS 方案：${config.provider}（${config.source}）")
         val pcm = TtsEngine.synthesize(ctx, paragraph, config)
         if (pcm == null || pcm.isEmpty()) {
@@ -137,7 +137,7 @@ object ParagraphRunner {
         }
 
         val ok = runStateMachine(ctx, svc, pcm, audioMs)
-        if (ok) log("完成：已上传，请手动点「智能测评」并提交")
+        if (ok) log("完成：已上传")
         else log("没有完成上传，请检查页面状态")
         finish()
     }
@@ -285,6 +285,8 @@ object ParagraphRunner {
         pcm: ShortArray,
         audioMs: Long
     ): Boolean {
+        // 录音尾部余量来自设置
+        val tailMs = TaskSettings.paragraphTailSeconds(ctx) * 1000L
         var injected = false
         var uploaded = false
         var uploadedAt = 0L
@@ -314,17 +316,20 @@ object ParagraphRunner {
                     tapConfirmReplace(ctx, cur)
                     sleep(2000)
                     log("流程结束：已确认替换上传")
+                    autoSubmit(ctx, cur)
                     return true
                 }
 
                 Step.RESULT -> {
                     if (uploaded) {
-                        // 上传后还会弹「确认替换」，等它出现并点掉再算完成
+                        // 上传后还会弹「确认替换」，等它出现并点掉再算完成；
+                        // 没弹（首次录制就是这种情况）则直接进入提交
                         val waited = System.currentTimeMillis() - uploadedAt
                         if (uploadedAt > 0 && waited < 12_000) {
                             sleep(1000)
                         } else {
                             log("上传完成")
+                            autoSubmit(ctx, cur)
                             return true
                         }
                     } else {
@@ -379,8 +384,8 @@ object ParagraphRunner {
                             MicInjector.playPcm(pcm)
                         }
                         injected = true
-                        log("注入音频，录制 ${audioMs + 2000}ms 后暂停")
-                        sleep(audioMs + 2000)
+                        log("注入音频，录制 ${audioMs + tailMs}ms 后暂停")
+                        sleep(audioMs + tailMs)
                         log("暂停录音")
                         findClickableImageView()?.let { activate(ctx, cur, it) }
                         sleep(3000)
@@ -525,19 +530,208 @@ object ParagraphRunner {
         return null
     }
 
-    private fun waitForAny(
-        svc: AutoAccessibilityService,
-        timeoutMs: Long,
-        vararg texts: String
-    ): String? {
+    /** 自动提交：录完上传成功后直接点「提交」，不看完成提示（系统会自己评分）。 */
+    private fun autoSubmit(ctx: Context, svc: AutoAccessibilityService) {
+        if (!TaskSettings.paragraphAutoSubmit(ctx)) {
+            log("未开启自动提交，提交留给手动")
+            return
+        }
+        // 上传/替换后页面还在刷新，等「提交」按钮可点
+        val submit = waitForSubmitButton(svc, 15_000)
+        if (submit == null) {
+            log("找不到「提交」按钮，跳过自动提交")
+            return
+        }
+        log("自动提交：点「提交」")
+        tapPageSubmit(ctx, svc, submit)
+        sleep(1800)
+        // 会弹「确认提交？」，其中「取消」「提交」是两个独立控件（区别于替换弹窗的合并按钮）
+        var submitted = false
+        for (attempt in 1..6) {
+            if (!hasCancelDialog(svc)) {
+                log("确认弹窗已消失（第 $attempt 次检查）")
+                submitted = true
+                break
+            }
+            val confirm = findSubmitInDialog(svc)
+            if (confirm == null) {
+                log("弹窗里没找到「提交」按钮（第 $attempt 次），dump 控件")
+                if (attempt == 1) dumpTree(svc)
+                sleep(800)
+                continue
+            }
+            log("点确认弹窗的「提交」（第 $attempt 次）")
+            if (tapDialogButton(ctx, svc, confirm)) {
+                log("确认弹窗已消失，提交成功")
+                submitted = true
+                break
+            }
+        }
+        if (submitted || !hasCancelDialog(svc)) {
+            log("已自动提交")
+        } else {
+            log("确认弹窗仍在，提交可能未成功")
+        }
+    }
+
+    /** 「提交」弹窗是否存在（替换弹窗的合并按钮「确认取消」不算）。 */
+    private fun hasCancelDialog(svc: AutoAccessibilityService): Boolean =
+        findTextAllWindows(svc, "取消") != null ||
+            findTextAllWindows(svc, "确认取消") != null
+
+    /** 页面底部的「提交」按钮（弹窗按钮在中部，排除掉）。 */
+    private fun waitForSubmitButton(svc: AutoAccessibilityService, timeoutMs: Long): AccessibilityNodeInfo? {
         var waited = 0L
         while (running && waited < timeoutMs) {
-            val root = svc.rootInActiveWindow
-            for (t in texts) if (findText(root, t) != null) return t
+            findPageSubmit(svc)?.let { return it }
             sleep(500)
             waited += 500
         }
         return null
+    }
+
+    private fun findPageSubmit(svc: AutoAccessibilityService): AccessibilityNodeInfo? {
+        val screenH = svc.resources.displayMetrics.heightPixels
+        var best: AccessibilityNodeInfo? = null
+        var bestY = -1
+        for (w in svc.windows) {
+            if (pkgOf(w) != CHAOXING_PACKAGE) continue
+            val nodes = ArrayList<AccessibilityNodeInfo>()
+            findSubmitNodes(w.root, nodes)
+            for (node in nodes) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                // 页面按钮在屏幕下部；弹窗按钮在中部
+                if (r.centerY() > screenH / 2 && r.centerY() > bestY) {
+                    best = node
+                    bestY = r.centerY()
+                }
+            }
+        }
+        return best
+    }
+
+    /**
+     * 点页面上的「提交」：WebView 里 ACTION_CLICK 常返回 true 却不生效，
+     * 所以坐标点击优先（AutoTask 式手势），并验证弹窗是否真的弹出来。
+     */
+    private fun tapPageSubmit(ctx: Context, svc: AutoAccessibilityService, node: AccessibilityNodeInfo) {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) {
+            log("「提交」控件 bounds 无效")
+            return
+        }
+        val cx = r.centerX()
+        val cy = r.centerY()
+        if (tap(svc, cx.toFloat(), cy.toFloat())) {
+            log("手势点「提交」@($cx,$cy)")
+            return
+        }
+        if (shellTap(ctx, cx, cy)) {
+            log("shell点「提交」@($cx,$cy)")
+            return
+        }
+        log("点击「提交」失败，退回无障碍动作")
+        var n: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (n != null && depth <= 2) {
+            if (n.isClickable) {
+                val ok = runCatching { n.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                    .getOrDefault(false)
+                log("ACTION_CLICK 第${depth}层 返回=$ok")
+                if (ok) return
+            }
+            n = n.parent
+            depth++
+        }
+    }
+
+
+    /**
+     * 点弹窗按钮：WebView 对话框里节点的 ACTION_CLICK 常返回 true 但无效，
+     * 所以只用坐标点击（手势 → shell），每点一次都验证弹窗是否真的消失；
+     * 中心不行就在按钮内部微调重试。
+     */
+    private fun tapDialogButton(
+        ctx: Context,
+        svc: AutoAccessibilityService,
+        node: AccessibilityNodeInfo
+    ): Boolean {
+        // 1) 直接对这个节点（及其可点击祖先，最多 2 层）发 ACTION_CLICK：
+        //    WebView 的对话框用坐标 input 点不动，只能靠无障碍动作分发。
+        var n: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (n != null && depth <= 2) {
+            if (n.isClickable) {
+                val ok = runCatching {
+                    n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }.getOrDefault(false)
+                log("ACTION_CLICK 第${depth}层 返回=$ok")
+                sleep(1200)
+                if (findTextAllWindows(svc, "取消") == null) return true
+            }
+            n = n.parent
+            depth++
+        }
+        // 2) 退回坐标点击（手势 → shell）
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        val cx = r.centerX()
+        val cy = r.centerY()
+        for ((x, y) in listOf(cx to cy, cx to (cy - 30), cx to (cy + 30))) {
+            val g = tap(svc, x.toFloat(), y.toFloat())
+            sleep(1000)
+            if (findTextAllWindows(svc, "取消") == null) {
+                log("手势点@($x,$y) 成功")
+                return true
+            }
+            val sh = shellTap(ctx, x, y)
+            sleep(1000)
+            if (findTextAllWindows(svc, "取消") == null) {
+                log("shell点@($x,$y) 成功")
+                return true
+            }
+            log("点@($x,$y) 无效 手势=$g shell=$sh")
+        }
+        return false
+    }
+
+    /**
+     * 在「确认提交？」弹窗里找「提交」按钮。
+     *
+     * 弹窗按钮是两个独立 TextView（取消 [162,1204][576,1342]、提交 [576,1204][996,1342]），
+     * 而页面底部也有一个「提交」，必须按位置区分：弹窗按钮在屏幕中部，底部按钮在最下面。
+     */
+    private fun findSubmitInDialog(svc: AutoAccessibilityService): AccessibilityNodeInfo? {
+        val screenH = svc.resources.displayMetrics.heightPixels
+        var best: AccessibilityNodeInfo? = null
+        var bestY = -1
+        for (w in svc.windows) {
+            val nodes = ArrayList<AccessibilityNodeInfo>()
+            findSubmitNodes(w.root, nodes)
+            for (node in nodes) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                // 弹窗按钮在屏幕中部，排除底部的「提交」
+                if (r.centerY() in 1..(screenH * 3 / 4) && r.centerY() > bestY) {
+                    best = node
+                    bestY = r.centerY()
+                }
+            }
+        }
+        return best
+    }
+
+    private fun findSubmitNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null) return
+        if (node.text?.toString()?.trim() == "提交" && node.isVisibleToUser) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            findSubmitNodes(node.getChild(i), out)
+        }
     }
 
     /** 「确认取消」是合并的一个 TextView，确认在右半边，按 3/4 处点。 */
@@ -589,20 +783,6 @@ object ParagraphRunner {
         for (w in svc.windows) {
             if (pkgOf(w) != CHAOXING_PACKAGE) continue
             findText(w.root, text)?.let { return it }
-        }
-        return null
-    }
-
-    private fun waitForText(
-        svc: AutoAccessibilityService,
-        text: String,
-        timeoutMs: Long
-    ): AccessibilityNodeInfo? {
-        var waited = 0L
-        while (running && waited < timeoutMs) {
-            findText(svc.rootInActiveWindow, text)?.let { return it }
-            sleep(500)
-            waited += 500
         }
         return null
     }
@@ -686,10 +866,38 @@ object ParagraphRunner {
         return tap(svc, r.centerX().toFloat(), r.centerY().toFloat())
     }
 
+    /**
+     * 点击：照搬 AutoTask 的 GestureGenerator.makeClickGesture。
+     *
+     * 两个关键点（之前 60ms 的写法在学习通 WebView 对话框上完全不生效）：
+     *  1. 手势时长用 ViewConfiguration.getTapTimeout()（约 100ms），太短会被当成无效输入丢弃；
+     *  2. 必须等 onCompleted / onCancelled 回调，不能传 null 回调后立刻返回「成功」。
+     */
     private fun tap(svc: AutoAccessibilityService, x: Float, y: Float): Boolean {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
-        return svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        val duration = android.view.ViewConfiguration.getTapTimeout().toLong()
+        val stroke = GestureDescription.StrokeDescription(path, 0, duration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val ok = java.util.concurrent.atomic.AtomicBoolean(false)
+        val dispatched = svc.dispatchGesture(
+            gesture,
+            object : android.accessibilityservice.AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    ok.set(true)
+                    latch.countDown()
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    ok.set(false)
+                    latch.countDown()
+                }
+            },
+            null
+        )
+        if (!dispatched) return false
+        latch.await(duration + 1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+        return ok.get()
     }
 
     private fun sleep(ms: Long) {

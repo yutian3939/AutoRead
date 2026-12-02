@@ -22,6 +22,10 @@ interface AutomationTask {
 
 /** 流程注册表：UI 只依赖这里，新增流程时改一行即可。 */
 object TaskRegistry {
+    /** 主页选定任务后发出，用于同步悬浮窗。 */
+    const val ACTION_TASK_CHANGED = "com.autoread.TASK_CHANGED"
+    const val EXTRA_TASK_ID = "task_id"
+
     val tasks: List<AutomationTask> = listOf(
         ChaoxingWordTask,
         ChaoxingDialogueTask,
@@ -81,7 +85,7 @@ object ChaoxingParagraphTask : AutomationTask {
     override val id: String = "chaoxing-paragraph"
     override val title: String = "学习通 · 段落朗读"
     override val description: String =
-        "读取整段英文，TTS 注入麦克风录完整段后自动点「上传」；智能测评和提交留给手动"
+        "读取整段英文，TTS 注入麦克风录完整段后自动「上传」，可按需自动「提交」"
 
     override fun isRunning(): Boolean = ParagraphRunner.isRunning()
 

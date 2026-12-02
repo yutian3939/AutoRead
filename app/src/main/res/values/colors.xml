@@ -15,4 +15,7 @@
     <color name="err_red">#B3261E</color>
     <color name="dock_active">#2E6C4F</color>
     <color name="dock_inactive">#717971</color>
+    <!-- 卡片描边：选中 / 未选中 -->
+    <color name="card_stroke_idle">#1F2E6C4F</color>
+
 </resources>

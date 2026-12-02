@@ -9,6 +9,11 @@ object TaskSettings {
     private const val KEY_REVIEW = "review_after_complete"
     private const val KEY_AUTO_SUBMIT = "auto_submit"
     private const val KEY_WORD_TTS_PROVIDER = "word_tts_provider"
+    private const val KEY_PARA_TTS_PROVIDER = "para_tts_provider"
+    private const val KEY_PARA_TAIL_SECONDS = "para_tail_seconds"
+    private const val KEY_PARA_AUTO_UPLOAD = "para_auto_upload"
+    private const val KEY_PARA_CONFIRM_REPLACE = "para_confirm_replace"
+    private const val KEY_PARA_AUTO_SUBMIT = "para_auto_submit"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -41,5 +46,48 @@ object TaskSettings {
 
     fun setWordTtsProvider(context: Context, value: String) {
         prefs(context).edit().putString(KEY_WORD_TTS_PROVIDER, value).apply()
+    }
+
+
+    // ------------------------------------------------------------ 段落朗读
+
+    /** 段落朗读的 TTS 方案；默认跟随全局。 */
+    fun paragraphTtsProvider(context: Context): String =
+        prefs(context).getString(KEY_PARA_TTS_PROVIDER, TtsEngine.PROVIDER_GLOBAL)
+            ?: TtsEngine.PROVIDER_GLOBAL
+
+    fun setParagraphTtsProvider(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_PARA_TTS_PROVIDER, value).apply()
+    }
+
+    /** 录音尾部余量（秒）：音频播完后多录一会儿，避免尾音被截断。 */
+    fun paragraphTailSeconds(context: Context): Int =
+        prefs(context).getInt(KEY_PARA_TAIL_SECONDS, 2).coerceIn(0, 10)
+
+    fun setParagraphTailSeconds(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_PARA_TAIL_SECONDS, value.coerceIn(0, 10)).apply()
+    }
+
+    fun paragraphAutoUpload(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PARA_AUTO_UPLOAD, true)
+
+    fun setParagraphAutoUpload(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PARA_AUTO_UPLOAD, value).apply()
+    }
+
+    /** 上传后自动点掉「确认替换」弹窗。 */
+    fun paragraphConfirmReplace(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PARA_CONFIRM_REPLACE, true)
+
+    fun setParagraphConfirmReplace(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PARA_CONFIRM_REPLACE, value).apply()
+    }
+
+
+    fun paragraphAutoSubmit(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_PARA_AUTO_SUBMIT, false)
+
+    fun setParagraphAutoSubmit(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PARA_AUTO_SUBMIT, value).apply()
     }
 }

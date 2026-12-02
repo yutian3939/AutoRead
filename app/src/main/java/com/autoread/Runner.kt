@@ -23,6 +23,9 @@ object Runner {
     private const val CHAOXING_PACKAGE = "com.chaoxing.mobile"
     private const val DEFAULT_MIN_SCORE = 80.0
 
+    /** 等「长按说话」恢复的上限。实测 1 秒内就会恢复，等太久只会白等。 */
+    private const val SPEAK_WAIT_MS = 3_000L
+
     @Volatile
     private var running = false
 
@@ -131,12 +134,8 @@ object Runner {
 
             if (page.completed) {
                 if (!reviewAfterComplete) {
+                    // 未开启「继续读」：检测到完成就结束，提交统一由收尾逻辑处理
                     log("检测到「你已完成全部练习」")
-                    if (!dryRun && autoSubmit) {
-                        submitCompletion(svc)
-                    } else {
-                        log("停止（不自动提交）")
-                    }
                     break
                 }
                 // 开启「完成后继续读」：忽略完成横幅，继续往后读
@@ -166,13 +165,14 @@ object Runner {
                 val score = p2.score
                 if (score >= threshold) {
                     log("第 ${p2.index}/${p2.total} 词 ${p2.word} 已有 $score 分 ≥ ${threshold.toInt()}，跳过")
-                    turnPage(svc, p2.index)
                     submitted++
                     if (limitReached(submitted)) break
+                    // 已经是最后一词就直接结束，不要再去翻页
                     if (p2.index >= p2.total) {
                         log("已到最后一词，结束")
                         break
                     }
+                    turnPage(svc, p2.index)
                     continue
                 }
                 log("第 ${p2.index}/${p2.total} 词 ${p2.word} 已有 $score 分 < ${threshold.toInt()}，重读")
@@ -205,13 +205,50 @@ object Runner {
                     break
                 }
             } else {
-                log("连续 3 次没读上，停止（不翻页，避免漏读）")
-                break
+                // 只有「用户按了停止」才会走到这里；单次读不上不应该终止整个流程
+                log("该词没读上，跳到下一个")
+                skipWord(svc, "本轮没读上")
             }
         }
 
+        // 统一收尾：读完所有词后检测「已完成」提示，有就提交
+        finalizeSubmission(ctx)
         running = false
         log("运行结束")
+    }
+
+    /**
+     * 收尾提交。规则（用户定义）：
+     *  - 未开启「完成后继续往后读」：一旦检测到「你已完成全部练习」就提交；
+     *  - 开启「完成后继续往后读」：等最后一词读完，再检测有没有该提示，有才提交。
+     * 两种情况最终都汇聚到这里：先看当前页/整棵树有没有完成提示，有且开启了自动提交才提交。
+     */
+    private fun finalizeSubmission(ctx: Context) {
+        if (dryRun) return
+        if (!autoSubmit) {
+            log("未开启自动提交，跳过")
+            return
+        }
+        val svc = AutoAccessibilityService.instance ?: run {
+            log("无障碍未连接，无法提交")
+            return
+        }
+        // 未开启「继续读」：本应已经在中途提交过；这里只做兜底
+        if (!hasCompletedHint(svc)) {
+            log("页面没有「你已完成全部练习」提示，不提交")
+            return
+        }
+        log("检测到「你已完成全部练习」，开始提交")
+        submitCompletion(ctx, svc)
+    }
+
+    /** 整棵树里是否有「你已完成全部练习」。 */
+    private fun hasCompletedHint(svc: AutoAccessibilityService): Boolean {
+        val root = svc.rootInActiveWindow ?: return false
+        val width = svc.resources.displayMetrics.widthPixels
+        val entries = ArrayList<Pair<String, Rect>>()
+        collect(root, entries, width)
+        return entries.any { (t, _) -> t.contains("你已完成全部练习") }
     }
 
     private fun limitReached(submitted: Int): Boolean {
@@ -282,7 +319,8 @@ object Runner {
             if (!running) return false
             val cur = readPage(svc)
             // 页面已经翻到别的词了：结束当前词的重复朗读
-            if (cur.index != page.index) {
+            // 页码变了、或者单词已换（翻页动画期间旧页页码还在屏幕上）都算已翻页
+            if (hasAdvanced(svc, cur, page)) {
                 log("页面已切换到第 ${cur.index} 词，结束当前词")
                 return true
             }
@@ -290,10 +328,25 @@ object Runner {
             if (cur.completed && expectAdvance && !reviewAfterComplete) return true
             if (cur.score != null && cur.score >= threshold) return true
 
-            val width = svc.resources.displayMetrics.widthPixels
-            val height = svc.resources.displayMetrics.heightPixels
-            val bx = cur.button?.centerX() ?: (width / 2)
-            val by = cur.button?.centerY() ?: (height * 94 / 100)
+            // 操作条按 text=长按说话 定位。
+            // 上一轮录音结束后按钮会先消失一小会儿（页面在加载/评分），
+            // 必须等它恢复再长按，否则会白白耗掉一次重试机会。
+            val bx: Int
+            val by: Int
+            when (val wait = waitSpeakButton(svc, page, SPEAK_WAIT_MS)) {
+                is SpeakWait.Ready -> {
+                    bx = wait.rect.centerX()
+                    by = wait.rect.centerY()
+                }
+                // 已翻页 / 已达标 / 用户停止：本词的重复朗读到此为止
+                SpeakWait.Done -> return true
+                // 按钮始终没回来：跳过这个词继续往后，绝不终止整个流程
+                SpeakWait.GiveUp -> {
+                    if (!expectAdvance) return true
+                    skipWord(svc, "「长按说话」一直没出现")
+                    return true
+                }
+            }
 
             val beforeSig = cur.texts.joinToString("|")
             log("第 ${i + 1} 次尝试 ${cur.word}：长按 ${holdMs}ms @($bx,$by)")
@@ -324,13 +377,113 @@ object Runner {
             log("回读 3 次仍未达到 ${threshold.toInt()} 分，跳过该词")
             return true
         }
+        val nowPage = readPage(svc)
+        if (nowPage.total > 0 && nowPage.index >= nowPage.total) {
+            log("最后一词未达标，结束")
+            return true
+        }
         log("3 次后仍未达到 ${threshold.toInt()} 分，翻页")
-        turnPage(svc, readPage(svc).index)
+        turnPage(svc, nowPage.index)
         return true
     }
 
+    /**
+     * 是否已翻到别的页。
+     *
+     * 之前只比页码，轮播动画期间读到一次瞬时假页码就会误判成「已翻页」，
+     * 于是该词的朗读被提前结束、日志还显示一切正常。现在要求：
+     * 页码变化 + 单词也确实变了（单词拿不到时退化为两次读数一致的页码）。
+     */
+    private fun hasAdvanced(svc: AutoAccessibilityService, cur: Page, page: Page): Boolean {
+        if (cur.index <= 0 || cur.index == page.index) return false
+        if (cur.word != null && page.word != null && cur.word == page.word) return false
+        sleep(60)
+        val again = readProgressIndex(svc)
+        return again == cur.index
+    }
+    /**
+     * 等「长按说话」操作条恢复可用。
+     *
+     * 每次录音提交后，学习通会先隐藏操作条、跑一会儿评分，再把它恢复（实测 1 秒内就会回来）。
+     *
+     * 之前的实现有个隐蔽的坑：翻页/达标的判断和超时**都返回 null**，调用方一律当成
+     * 「等不到按钮 → 该词放弃」。轮播动画里读到一次瞬时页码就会走到这条路，
+     * 于是既不报翻页、也不报达标，直接放弃并终止整个流程。
+     * 现在把每种结果分开返回，且翻页必须拿 DOM 验证（页码变了 + 单词也变了）才算数。
+     */
+    private sealed class SpeakWait {
+        data class Ready(val rect: Rect) : SpeakWait()
+        object Done : SpeakWait()
+        object GiveUp : SpeakWait()
+    }
+
+    private fun waitSpeakButton(
+        svc: AutoAccessibilityService,
+        page: Page,
+        timeoutMs: Long
+    ): SpeakWait {
+        val started = System.currentTimeMillis()
+        val deadline = started + timeoutMs
+        var waitedLogged = false
+        var blankReads = 0
+
+        fun usable(r: Rect?): Boolean = r != null && r.width() > 0 && r.height() > 0
+
+        while (running && System.currentTimeMillis() < deadline) {
+            val cur = readPage(svc)
+            if (usable(cur.button)) {
+                if (waitedLogged) {
+                    log("「长按说话」已恢复（等了 ${System.currentTimeMillis() - started}ms）")
+                }
+                return SpeakWait.Ready(cur.button!!)
+            }
+
+            // 整棵树都读空了：不是按钮没恢复，是无障碍树没刷新，抖一下再来
+            if (cur.index == 0 && cur.texts.isEmpty()) {
+                blankReads++
+                if (blankReads == 1) log("页面暂时读不到控件，刷新无障碍树后重试…")
+                nudgeRefresh(svc)
+                sleep(250)
+                continue
+            }
+
+            // 真换词了才算翻页：页码变化 + 单词也变化，避免轮播动画的瞬时假页码
+            if (cur.index > 0 && cur.index != page.index &&
+                cur.word != null && cur.word != page.word
+            ) {
+                log("等待期间已翻到第 ${cur.index} 词（${cur.word}），结束当前词")
+                return SpeakWait.Done
+            }
+
+            if (cur.score != null && cur.score >= threshold) {
+                log("已有 ${cur.score} 分 ≥ ${threshold.toInt()}，不用重读")
+                return SpeakWait.Done
+            }
+
+            if (!waitedLogged) {
+                waitedLogged = true
+                log("「长按说话」暂不可用，等待恢复…")
+            }
+            sleep(200)
+        }
+        if (!running) return SpeakWait.Done
+        log("「长按说话」等了 ${System.currentTimeMillis() - started}ms 仍未恢复，重试本词")
+        return SpeakWait.GiveUp
+    }
+
+    /** 跳过当前词往后翻，绝不因为单个词出问题就终止整个流程。 */
+    private fun skipWord(svc: AutoAccessibilityService, reason: String) {
+        val now = readPageFresh(svc)
+        if (now.total > 0 && now.index >= now.total) {
+            log("$reason，已是最后一词，结束")
+            return
+        }
+        log("$reason，跳过第 ${now.index}/${now.total} 词往后读")
+        turnPage(svc, now.index)
+    }
+
     /** 完成后提交：回到完成页并点击「查看总结评价」。 */
-    private fun submitCompletion(svc: AutoAccessibilityService) {
+    private fun submitCompletion(ctx: Context, svc: AutoAccessibilityService) {
         var guard = 0
         while (guard++ < 40 && running) {
             val p = readPageFresh(svc)
@@ -339,42 +492,68 @@ object Runner {
             sleep(1200)
         }
         sleep(900)
-        val clicked = clickText(svc, listOf("查看总结评价", "总结评价"))
+        val clicked = clickText(ctx, svc, listOf("查看总结评价", "总结评价"))
         if (!clicked) {
             log("未找到「查看总结评价」入口，未提交")
             return
         }
         log("已点击「查看总结评价」提交")
         sleep(1500)
-        if (clickText(svc, listOf("确认提交", "确认", "确定"))) {
+        if (clickText(ctx, svc, listOf("确认提交", "确认", "确定"))) {
             log("已点击确认提交")
         }
     }
 
-    private fun clickText(svc: AutoAccessibilityService, texts: List<String>): Boolean {
+
+
+    /**
+     * 点控件：自定义 View 上 ACTION_CLICK 常返回 true 但页面没反应，
+     * 所以按「无障碍点击 → 手势 → shell input tap」三级回退，与段落朗读一致。
+     */
+    private fun clickText(ctx: Context, svc: AutoAccessibilityService, texts: List<String>): Boolean {
         val root = svc.rootInActiveWindow ?: return false
         val screenWidth = svc.resources.displayMetrics.widthPixels
         for (t in texts) {
             val node = findTextNode(root, t, screenWidth) ?: continue
-            if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
-                return true
-            }
-            var parent = node.parent
-            var depth = 0
-            while (parent != null && depth < 3) {
-                if (parent.isClickable &&
-                    runCatching {
-                        parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    }.getOrDefault(false)
-                ) {
-                    return true
-                }
-                parent = parent.parent
-                depth++
-            }
+            if (activate(ctx, svc, node)) return true
         }
         return false
     }
+
+    private fun activate(ctx: Context, svc: AutoAccessibilityService, node: AccessibilityNodeInfo): Boolean {
+        if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+            return true
+        }
+        var parent = node.parent
+        var depth = 0
+        while (parent != null && depth < 4) {
+            if (parent.isClickable &&
+                runCatching { parent.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            ) {
+                return true
+            }
+            parent = parent.parent
+            depth++
+        }
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.width() <= 0 || r.height() <= 0) return false
+        if (tapShort(svc, r.centerX().toFloat(), r.centerY().toFloat())) return true
+        return shellTap(ctx, r.centerX(), r.centerY())
+    }
+
+    private fun tapShort(svc: AutoAccessibilityService, x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+        return svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    /** Shizuku shell 点击（与手动 adb input tap 等价）。 */
+    private fun shellTap(ctx: Context, x: Int, y: Int): Boolean = runCatching {
+        val exec = com.indidevs.android.shellom.integrations.shizuku.ShizukuExecutor(autoRequestPermission = false)
+        kotlinx.coroutines.runBlocking { exec.execute("input tap $x $y") }.isSuccess
+    }.getOrElse { false }
+
 
     private fun findTextNode(
         node: AccessibilityNodeInfo?,
@@ -441,6 +620,11 @@ object Runner {
                 return true
             }
             is Outcome.HighScore -> {
+                // 已经是最后一词：不会有「下一页」了，直接算读完，不要空等
+                if (page.total > 0 && page.index >= page.total) {
+                    log("最后一词得分 ${outcome.score} ≥ ${threshold.toInt()}，读完")
+                    return true
+                }
                 // 按用户要求：≥80 一律等学习通自己翻，绝不手动滑，避免"翻了两次"
                 val waitMs = 30000L
                 log("得分 ${outcome.score} ≥ ${threshold.toInt()}，等待学习通翻页（最多 ${waitMs / 1000} 秒）…")
@@ -601,62 +785,104 @@ object Runner {
 
     // ---------------------------------------------------------------- page
 
+    /**
+     * 读当前页。
+     *
+     * 关键改动：先按 resource-id=wordSwiper 锁定当前词的容器，只读它里面的节点。
+     * 之前靠「同列过滤 + 宽度排序 + 排除 CJK/IPA」猜哪个是单词，遇到音标/释义排版变化就会读错，
+     * 甚至把相邻页的分数当成当前页的（表现为「读单词总是识别到前一个」）。
+     */
     private fun readPage(svc: AutoAccessibilityService): Page {
-        val root = svc.rootInActiveWindow
-        val screenWidth = svc.resources.displayMetrics.widthPixels
+        val root = chaoxingRoot(svc) ?: return EMPTY_PAGE
+        val width = svc.resources.displayMetrics.widthPixels
+
+        // 当前词容器：WebView 的 DOM id 会映射成 viewIdResourceName
+        val swiper = findById(root, "wordSwiper")
         val entries = ArrayList<Pair<String, Rect>>()
-        collect(root, entries, screenWidth)
+        collect(swiper ?: root, entries, width)
 
-        // 先找到当前页的页码节点，用它的水平中心作为“本页锚点”
-        val progressRegex = Regex("(\\d{1,3})\\s*/\\s*(\\d{1,3})")
-        val progressEntry = entries.firstOrNull { (t, _) -> progressRegex.containsMatchIn(t) }
-        val progress = progressEntry?.let { (t, _) ->
-            progressRegex.find(t)?.let {
-                it.groupValues[1].toInt() to it.groupValues[2].toInt()
-            }
-        } ?: (0 to 0)
-        val anchorX = progressEntry?.second?.centerX() ?: -1
+        // 页码 xxx/yyy 在容器外（轮播顶部），直接从整棵树取
+        val progress = readProgress(root, width) ?: Progress(0, 0)
 
-        // 轮播动画期间，上一页的节点也会短暂落在屏幕内；只保留与页码同列的节点
-        val near = if (anchorX < 0) entries else entries.filter { (_, r) ->
-            kotlin.math.abs(r.centerX() - anchorX) <= 90
-        }
+        // 文本仍按整棵树取：状态（未读/分数）、提示条、完成横幅都在容器外
+        val allEntries = ArrayList<Pair<String, Rect>>()
+        collect(root, allEntries, width)
+        val allTexts = allEntries.map { it.first }
 
-        val texts = near.map { it.first }
-
-        val wordCandidates = near.filter { (t, _) ->
+        val wordCandidates = entries.filter { (t, _) ->
             t.length in 2..40 &&
                 t.matches(Regex("[A-Za-z][A-Za-z'’\\- ]{0,39}")) &&
-                !t.contains("\\d".toRegex()) &&
                 t.none { it in CJK } &&
                 t.none { it in IPA }
         }.sortedByDescending { it.second.width() }
 
-        // 取屏幕最靠下的那一个。失败时学习通会弹出「发音不清晰，请再读一遍」之类的提示，
-        // 文本同样包含「再读一遍」，按树顺序取第一个会按到提示条上（实测 y≈1855），
-        // 真正的操作条在底部（y≈2359）。
-        val button = entries
+        // 操作条：优先用 text=长按说话；失败提示条里也有「再读一遍」，取最靠下的那个
+        val button = allEntries
             .filter { (t, _) ->
-                t.contains("长按说话") || t == "按住说话" || t.contains("再读一遍")
+                t == "长按说话" || t == "按住说话" || t.contains("长按说话") || t.contains("再读一遍")
             }
             .maxByOrNull { (_, r) -> r.centerY() }
             ?.second
 
-        val attempt = texts.firstNotNullOfOrNull {
+        val attempt = allTexts.firstNotNullOfOrNull {
             Regex("第\\s*(\\d+)\\s*遍").find(it)?.groupValues?.get(1)?.toIntOrNull()
         }
-        val completed = texts.any { it.contains("你已完成全部练习") }
 
         return Page(
-            word = if (progress.second > 0) wordCandidates.firstOrNull()?.first else null,
-            index = progress.first,
-            total = progress.second,
+            word = if (progress.total > 0) wordCandidates.firstOrNull()?.first else null,
+            index = progress.index,
+            total = progress.total,
             button = button,
-            texts = texts,
-            score = extractScore(texts),
+            texts = allTexts,
+            score = extractScore(allTexts),
             attempt = attempt,
-            completed = completed
+            completed = allTexts.any { it.contains("你已完成全部练习") }
         )
+    }
+
+    private data class Progress(val index: Int, val total: Int)
+
+    private val EMPTY_PAGE = Page(null, 0, 0, null, emptyList(), null, null, false)
+
+    /** 按 resource-id（DOM id）找节点。 */
+    private fun findById(node: AccessibilityNodeInfo?, id: String): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val rid = node.viewIdResourceName.orEmpty()
+        if (rid.contains(id, ignoreCase = true) && node.isVisibleToUser) return node
+        for (i in 0 until node.childCount) {
+            findById(node.getChild(i), id)?.let { return it }
+        }
+        return null
+    }
+
+
+    /** 取学习通的窗口根节点：活动窗口偶尔会变成悬浮窗/输入法，直接读会得到一个空页面。 */
+    private fun chaoxingRoot(svc: AutoAccessibilityService): AccessibilityNodeInfo? {
+        val active = svc.rootInActiveWindow
+        if (active != null &&
+            runCatching { active.packageName?.toString() }.getOrNull() == CHAOXING_PACKAGE
+        ) {
+            return active
+        }
+        for (w in svc.windows) {
+            val pkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
+            if (pkg == CHAOXING_PACKAGE) w.root?.let { return it }
+        }
+        return active
+    }
+
+    /** 读页码：形如 1/20，取屏幕内可见的那一条。 */
+    private fun readProgress(root: AccessibilityNodeInfo, screenWidth: Int): Progress? {
+        val entries = ArrayList<Pair<String, Rect>>()
+        collect(root, entries, screenWidth)
+        for ((t, _) in entries) {
+            Regex("(\\d{1,3})\\s*/\\s*(\\d{1,3})").find(t)?.let {
+                val i = it.groupValues[1].toIntOrNull() ?: return@let
+                val n = it.groupValues[2].toIntOrNull() ?: return@let
+                if (n in 1..200) return Progress(i, n)
+            }
+        }
+        return null
     }
 
     private fun collect(
@@ -697,6 +923,11 @@ object Runner {
 
     private fun turnPage(svc: AutoAccessibilityService, expectedIndex: Int = -1) {
         val beforePage = readPageFresh(svc)
+        // 兜底：已经在最后一词就不再翻页
+        if (beforePage.total > 0 && beforePage.index >= beforePage.total) {
+            log("已到最后一词，不再翻页")
+            return
+        }
         if (expectedIndex > 0 && beforePage.index != expectedIndex) {
             log("学习通已自动翻页（$expectedIndex→${beforePage.index}），不手动翻")
             return

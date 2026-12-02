@@ -1,6 +1,7 @@
 package com.autoread
 
 import android.os.Bundle
+import android.view.View
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -12,6 +13,14 @@ import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 
 class DialogueSettingsActivity : AppCompatActivity() {
+
+    private var persistOnExit: (() -> Unit)? = null
+
+    override fun onPause() {
+        super.onPause()
+        // 离开页面时落盘，等同于保存
+        persistOnExit?.invoke()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -74,11 +83,12 @@ class DialogueSettingsActivity : AppCompatActivity() {
             if (fromUser) roundsText.text = "${value.toInt()} 轮"
         }
 
-        findViewById<MaterialButton>(R.id.btn_save).setOnClickListener {
+        // 改动即保存（与单词跟读一致，无保存按钮）
+        fun persist() {
             DialogueSettings.setPrompt(this, prompt.text?.toString()?.trim().orEmpty())
             DialogueSettings.setRounds(this, slider.value.toInt())
             if (!overrideSwitch.isChecked) {
-                // 关闭独立设置：清掉本流程的模型 / 语音覆盖，全部跟随全局
+                // 关闭独立设置：清掉本流程覆盖，全部跟随全局
                 DialogueSettings.setBaseUrl(this, "")
                 DialogueSettings.setApiKey(this, "")
                 DialogueSettings.setModel(this, "")
@@ -97,9 +107,18 @@ class DialogueSettingsActivity : AppCompatActivity() {
                     DialogueSettings.setTtsProvider(this, providerValues[providerIndex])
                 }
             }
-            Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
-            finish()
         }
+
+        // 各输入框失焦 / 页面销毁时落盘
+        listOf(baseUrl, apiKey, model, prompt, ttsModel, voice).forEach { edit ->
+            edit.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) persist() }
+        }
+        overrideSwitch.setOnCheckedChangeListener { _, checked ->
+            groupAi.visibility = if (checked) View.VISIBLE else View.GONE
+            persist()
+        }
+        slider.addOnChangeListener { _, _, fromUser -> if (fromUser) persist() }
+        this.persistOnExit = { persist() }
 
         findViewById<TextView>(R.id.text_hint).text =
             "默认跟随「语言模型」与「TTS」页的全局配置；需要为这个流程单独指定时，打开「其他设置 → 独立设置」。"

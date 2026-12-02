@@ -1,7 +1,7 @@
 # AutoRead
 
 Android 上的**免 root 自动化工具**：通过 Shizuku 提权 + 无障碍 + 虚拟麦克风注入，
-自动完成学习通里的「单词跟读」和「情景对话」练习。
+自动完成学习通里的「单词跟读」「情景对话」「段落朗读」练习。
 
 <img src="docs/screenshots/main.png" width="320" />
 
@@ -38,12 +38,22 @@ Android 上的**免 root 自动化工具**：通过 Shizuku 提权 + 无障碍 +
 
 <img src="docs/screenshots/dialogue-settings.png" width="320" />
 
+### 流程三：学习通 · 段落朗读
+
+- 读取整段「跟读文本」→ TTS 合成 → 注入虚拟麦
+- 打开录音面板、点红圈开始录音，按音频长度 + 尾部余量自动暂停
+- 点「上传」，处理「确认替换」弹窗
+- 上传成功后可直接点「提交」并确认弹窗（自动提交，系统自己评分）
+- 状态机驱动：面板残留、弹窗、点击没生效都能自愈重试
+
+<img src="docs/screenshots/paragraph-settings.png" width="320" />
+
 ### 悬浮窗
 
 <img src="docs/screenshots/overlay.png" width="320" />
 
-- 点任务行切换要运行的流程
-- 开始 / 停止
+- 显示当前选用的任务；在主页点卡片切换
+- 开始 / 停止（点「开始」后自动收成悬浮球）
 - 可拖动、日志可滚动、可复制
 
 ## 环境要求
@@ -55,7 +65,7 @@ Android 上的**免 root 自动化工具**：通过 Shizuku 提权 + 无障碍 +
 
 ## 安装
 
-1. 下载 Release 中的 `AutoRead-v1.3.0.apk` 安装
+1. 下载 Release 中的 `AutoRead-v1.4.0.apk` 安装
 2. 启动 Shizuku 并授权 AutoRead
 3. 在 App 内逐项完成：Shizuku 授权 → 无障碍服务 → 悬浮窗权限 → 电池无限制
 4. 打开学习通对应页面，回到 AutoRead 点对应流程的「开始」
@@ -87,6 +97,19 @@ Android 上的**免 root 自动化工具**：通过 Shizuku 提权 + 无障碍 +
 
 DeepSeek 等不支持 `/audio/speech` 的服务，建议把 TTS 方案选为「百度翻译」。
 
+### 段落朗读
+
+1. 点「学习通 · 段落朗读」卡片进入设置
+2. 选择 TTS 方案（与情景对话相同的几种来源）
+3. 设置录音尾部余量（默认 1.5 秒）
+4. 可选：自动提交（上传成功后直接点「提交」并确认）
+5. 打开学习通段落跟读页，点「开始」
+
+### 选择要运行的流程
+
+主页每张卡片右上角是「设置」，点卡片其它位置即选用该流程（卡片描边加粗表示已选中），
+悬浮窗显示的「任务」会跟着变。
+
 ## 技术架构
 
 ```
@@ -94,9 +117,11 @@ app
 ├── MainActivity              主界面（运行环境 + 流程列表）
 ├── SettingsActivity          单词跟读设置
 ├── DialogueSettingsActivity  情景对话设置
+├── ParagraphSettingsActivity 段落朗读设置
 ├── OverlayService            悬浮窗（任务切换/开始/停止/日志）
 ├── Runner                    单词跟读流程
 ├── DialogueRunner            情景对话流程（LLM + TTS）
+├── ParagraphRunner           段落朗读流程（录音 + 上传 + 提交）
 ├── AutomationTask/TaskRegistry  流程抽象与注册
 ├── MicInjector               虚拟麦克风注入（VirtuMic core）
 ├── Elevation                 Shizuku + instrumentation 提权

@@ -38,6 +38,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".ParagraphSettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".TtsSettingsActivity"
             android:exported="false"
             android:theme="@style/Theme.AutoRead.Dock" />

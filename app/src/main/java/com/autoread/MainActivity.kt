@@ -36,6 +36,7 @@ class MainActivity : DockActivity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var adapter: TaskAdapter
+    private var selectedTaskId: String? = null
 
     private val refreshTask = object : Runnable {
         override fun run() {
@@ -65,15 +66,33 @@ class MainActivity : DockActivity() {
                 handler.postDelayed({ refreshStatus(); adapter.refresh() }, 300)
             },
             onLog = { task -> showLog(task) },
-            onOpen = { task ->
+            onSettings = { task ->
                 val target = when (task.id) {
                     "chaoxing-dialogue" -> DialogueSettingsActivity::class.java
-                    "chaoxing-paragraph" -> TtsSettingsActivity::class.java
+                    "chaoxing-paragraph" -> ParagraphSettingsActivity::class.java
                     else -> SettingsActivity::class.java
                 }
                 startActivity(Intent(this, target).putExtra("task_id", task.id))
+            },
+            // 点卡片本身 = 选定这个任务；悬浮窗的「开始」执行它
+            onSelect = { task ->
+                selectedTaskId = task.id
+                getSharedPreferences("autoread_overlay", MODE_PRIVATE)
+                    .edit().putString("task_id", task.id).apply()
+                adapter.selectedTaskId = task.id
+                adapter.refresh()
+                // 同步悬浮窗上的任务名
+                sendBroadcast(
+                    Intent(TaskRegistry.ACTION_TASK_CHANGED)
+                        .setPackage(packageName)
+                        .putExtra(TaskRegistry.EXTRA_TASK_ID, task.id)
+                )
             }
         )
+        selectedTaskId = getSharedPreferences("autoread_overlay", MODE_PRIVATE)
+            .getString("task_id", null) ?: TaskRegistry.tasks.firstOrNull()?.id
+        adapter.selectedTaskId = selectedTaskId
+
         findViewById<RecyclerView>(R.id.task_list).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = this@MainActivity.adapter
@@ -81,6 +100,10 @@ class MainActivity : DockActivity() {
 
         // 调试入口：am start -n com.autoread/.MainActivity --es autorun paragraph
         when (intent?.getStringExtra("autorun")) {
+            "word" -> {
+                toast("自动启动：单词跟读")
+                Runner.start(this, dryRun = false)
+            }
             "paragraph" -> {
                 toast("自动启动：段落朗读")
                 ParagraphRunner.start(this)

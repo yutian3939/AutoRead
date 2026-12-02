@@ -72,6 +72,22 @@ class OverlayService : Service() {
             .getString("task_id", "") ?: ""
         buildOverlay()
         LogBus.addListener(logListener)
+        // 主页切换任务后要同步悬浮窗上的任务名
+        registerReceiver(
+            taskChangedReceiver,
+            android.content.IntentFilter(TaskRegistry.ACTION_TASK_CHANGED),
+            android.content.Context.RECEIVER_NOT_EXPORTED
+        )
+    }
+
+    /** 主页选定任务后，同步悬浮窗上的任务名。 */
+    private val taskChangedReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            val id = intent?.getStringExtra(TaskRegistry.EXTRA_TASK_ID).orEmpty()
+            if (id.isEmpty()) return
+            selectedTaskId = id
+            updateTaskLabel()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -79,6 +95,7 @@ class OverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(taskChangedReceiver) }
         LogBus.removeListener(logListener)
         root?.let { runCatching { windowManager.removeView(it) } }
         root = null
@@ -257,7 +274,6 @@ class OverlayService : Service() {
             setTextColor(Color.parseColor("#B9D8C4"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setPadding(0, dp(6f), 0, dp(2f))
-            setOnClickListener { cycleTask() }
         }
 
         expandedGroup.addView(titleRow)
@@ -460,19 +476,9 @@ class OverlayService : Service() {
     private fun anyTaskRunning(): Boolean =
         TaskRegistry.tasks.any { runCatching { it.isRunning() }.getOrDefault(false) }
 
-    private fun cycleTask() {
-        val tasks = TaskRegistry.tasks
-        if (tasks.isEmpty()) return
-        val idx = tasks.indexOfFirst { it.id == selectedTaskId }.coerceAtLeast(0)
-        val next = tasks[(idx + 1) % tasks.size]
-        selectedTaskId = next.id
-        getSharedPreferences("autoread_overlay", MODE_PRIVATE)
-            .edit().putString("task_id", next.id).apply()
-        updateTaskLabel()
-    }
 
     private fun updateTaskLabel() {
-        taskLabel.text = "任务：${selectedTask().title}（点切换）"
+        taskLabel.text = "任务：${selectedTask().title}（在主页点卡片选用）"
     }
 
     private fun setStatus(running: Boolean) {
