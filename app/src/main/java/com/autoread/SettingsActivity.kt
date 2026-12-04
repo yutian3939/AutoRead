@@ -82,6 +82,13 @@ class SettingsActivity : AppCompatActivity() {
             updateHint()
         }
 
+        val skipDemo = findViewById<MaterialSwitch>(R.id.switch_skip_demo)
+        skipDemo.isChecked = TaskSettings.skipDemoWait(this)
+        skipDemo.setOnCheckedChangeListener { _, checked ->
+            TaskSettings.setSkipDemoWait(this, checked)
+            updateHint()
+        }
+
         updateHint()
     }
 
@@ -89,7 +96,8 @@ class SettingsActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.text_hint).text =
             "当前设置：≥${TaskSettings.minScore(this).toInt()} 分视为通过；" +
                 (if (TaskSettings.reviewAfterComplete(this)) "完成后继续往后读" else "完成后停止") +
-                (if (TaskSettings.autoSubmit(this)) "；完成后自动提交" else "；不自动提交")
+                (if (TaskSettings.autoSubmit(this)) "；完成后自动提交" else "；不自动提交") +
+                (if (TaskSettings.skipDemoWait(this)) "；不等示范读音" else "；等示范读音播完")
     }
 
     companion object {

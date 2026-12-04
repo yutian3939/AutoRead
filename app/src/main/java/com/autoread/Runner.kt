@@ -44,6 +44,10 @@ object Runner {
     @Volatile
     var maxWords: Int = 0
 
+    /** 是否跳过「等示范读音播完」。关掉（默认）时才需要等。 */
+    @Volatile
+    private var skipDemoWait: Boolean = false
+
     private var thread: Thread? = null
 
     fun recentLogLines(): List<String> = LogBus.recentLines()
@@ -61,13 +65,26 @@ object Runner {
         this.threshold = TaskSettings.minScore(context)
         this.reviewAfterComplete = TaskSettings.reviewAfterComplete(context)
         this.autoSubmit = TaskSettings.autoSubmit(context)
-        log("设置：最低分 ${threshold.toInt()}，回读=${reviewAfterComplete}，自动提交=$autoSubmit")
+        this.skipDemoWait = TaskSettings.skipDemoWait(context)
+        log(
+            "设置：最低分 ${threshold.toInt()}，回读=$reviewAfterComplete，" +
+                "自动提交=$autoSubmit，跳过示范等待=$skipDemoWait"
+        )
         running = true
         thread = Thread({ loop(context.applicationContext) }, "word-runner").apply { start() }
     }
 
+    /**
+     * 停止：只置标志 + 打断休眠，让线程尽快醒来退出。
+     *
+     * 之前只置 running=false，线程仍卡在 sleep(12 秒) 里，醒来后还会照常执行
+     * 完当前这一步（比如再翻一页）才退出，表现就是「点了停止还在动」。
+     * 另外悬浮窗会 stopAll() 把所有任务都停一遍，所以日志要去重。
+     */
     fun stop() {
+        if (!running) return
         running = false
+        thread?.interrupt()
         log("已停止")
     }
 
@@ -192,9 +209,13 @@ object Runner {
             val newWord = word != lastWordSeen
             lastWordSeen = word
             if (newWord) {
-                val remain = 1500L - fetchMs
-                if (remain > 0) sleep(remain)
-                log("新词准备：TTS ${fetchMs}ms，示范等待 ${remain.coerceAtLeast(0)}ms")
+                if (skipDemoWait) {
+                    log("新词准备：TTS ${fetchMs}ms，已跳过示范等待")
+                } else {
+                    val remain = TaskSettings.WORD_DEMO_WAIT_MS - fetchMs
+                    if (remain > 0) sleep(remain)
+                    log("新词准备：TTS ${fetchMs}ms，示范等待 ${remain.coerceAtLeast(0)}ms")
+                }
             }
             val wasLastWord = page.index >= page.total
             if (readWord(ctx, svc, page, pcm)) {
@@ -377,13 +398,26 @@ object Runner {
             log("回读 3 次仍未达到 ${threshold.toInt()} 分，跳过该词")
             return true
         }
-        val nowPage = readPage(svc)
-        if (nowPage.total > 0 && nowPage.index >= nowPage.total) {
+        // 最后一轮读完不要立刻翻页：等评分落定（「长按说话」恢复）后再按真实分数决定。
+        // 否则这一轮的分数还没刷新，达标了也会被误翻走。
+        val settled = settlePage(svc, page)
+        if (settled.index > 0 && settled.index != page.index) {
+            log("已自动翻到第 ${settled.index} 词，不用手动翻")
+            return true
+        }
+        settled.score?.let { s ->
+            if (s >= threshold) {
+                log("最后一次得分 $s ≥ ${threshold.toInt()}，不翻页")
+                return true
+            }
+            log("最后一次得分 $s < ${threshold.toInt()}，未达标")
+        }
+        if (settled.total > 0 && settled.index >= settled.total) {
             log("最后一词未达标，结束")
             return true
         }
         log("3 次后仍未达到 ${threshold.toInt()} 分，翻页")
-        turnPage(svc, nowPage.index)
+        turnPage(svc, settled.index)
         return true
     }
 
@@ -473,6 +507,7 @@ object Runner {
 
     /** 跳过当前词往后翻，绝不因为单个词出问题就终止整个流程。 */
     private fun skipWord(svc: AutoAccessibilityService, reason: String) {
+        if (!running) return
         val now = readPageFresh(svc)
         if (now.total > 0 && now.index >= now.total) {
             log("$reason，已是最后一词，结束")
@@ -672,6 +707,19 @@ object Runner {
         return Outcome.NotRegistered
     }
 
+    /**
+     * 等本轮评分结果。
+     *
+     * 关键：**分数只有在「长按说话」恢复可用之后才可信**。
+     *
+     * 之前是每 400ms 读一次，一看到页面上有分数就返回。可上一轮的分数在整轮录音期间
+     * 一直挂在页面上，于是新一轮刚按下、评分还没跑，就立刻读到上一轮的旧分数，
+     * 判定「没达标 → 重读」，白白多读一遍，日志上表现为「每次都读到同一个低分」。
+     *
+     * 而「分数变了」这个判据也靠不住：两次读音都是 30.2 时文本签名完全一样。
+     * 真正可靠的信号是操作条本身——录音结束后它会先消失（评分中）、再恢复，
+     * 因此这里先等它消失，等它回来后读到的分数才是这一轮的。
+     */
     private fun waitScore(
         svc: AutoAccessibilityService,
         page: Page,
@@ -681,26 +729,68 @@ object Runner {
         val start = System.currentTimeMillis()
         val deadline = start + timeoutMs
         var changed = false
+        // 是否观察到「操作条消失」= 这一轮确实在重新评分
+        var sawUnavailable = false
+        var buttonReadySince = 0L
         while (System.currentTimeMillis() < deadline && running) {
-            sleep(400)
+            sleep(250)
             val p = readPage(svc)
             if (p.index != page.index) return Outcome.Advanced
             if (p.completed && !reviewAfterComplete) return Outcome.Advanced
-            val sig = p.texts.joinToString("|")
-            if (sig != beforeSig) changed = true
             if (p.texts.any { it.contains("发音不清晰") || it.contains("请再读一遍") }) {
                 return Outcome.Unclear
             }
-            val s = p.score
-            if (s != null) {
-                return if (s >= threshold) Outcome.HighScore(s) else Outcome.LowScore(s)
+            val sig = p.texts.joinToString("|")
+            if (sig != beforeSig) changed = true
+
+            val buttonReady = p.button != null && p.button.width() > 0
+            if (!buttonReady) {
+                // 评分进行中：此刻页面上的分数还是上一轮的，绝不能拿来用
+                sawUnavailable = true
+                buttonReadySince = 0L
+                continue
             }
-            // 按下后 4 秒页面毫无变化 → 录音没登记，立即重试
-            if (!changed && System.currentTimeMillis() - start > 4000) {
+            if (buttonReadySince == 0L) buttonReadySince = System.currentTimeMillis()
+
+            // 见到过「消失→恢复」就说明这轮评分跑完了；
+            // 万一操作条一直没消失（评分极快），则以「文本已变化 + 按钮稳定 600ms」兜底
+            val settled = sawUnavailable ||
+                (changed && System.currentTimeMillis() - buttonReadySince >= 600)
+            if (settled) {
+                val s = p.score
+                if (s != null) {
+                    return if (s >= threshold) Outcome.HighScore(s) else Outcome.LowScore(s)
+                }
+                // 操作条回来了但评分还没写进无障碍树，继续等
+            }
+            // 按下后 4 秒既没消失也没变化 → 录音没登记，立即重试
+            if (!changed && !sawUnavailable && System.currentTimeMillis() - start > 4000) {
                 return Outcome.NotRegistered
             }
         }
         return Outcome.Timeout
+    }
+
+    /**
+     * 等本轮评分落定（「长按说话」恢复）后重新读页。
+     *
+     * 最后一次尝试读完就立刻翻页是不对的：这一刻分数可能还没刷新，
+     * 会出现「明明达标了还是被翻走」。先等页面稳定，再拿真实分数决定翻不翻。
+     */
+    private fun settlePage(
+        svc: AutoAccessibilityService,
+        page: Page,
+        timeoutMs: Long = SPEAK_WAIT_MS
+    ): Page {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (running && System.currentTimeMillis() < deadline) {
+            val p = readPage(svc)
+            // 已经翻到别的词：什么都不用做
+            if (p.index > 0 && p.index != page.index) return p
+            if (p.button != null && p.button.width() > 0) return p
+            sleep(250)
+        }
+        return readPage(svc)
     }
 
     private fun waitAdvance(svc: AutoAccessibilityService, oldIndex: Int, timeoutMs: Long): Boolean {
@@ -922,6 +1012,8 @@ object Runner {
     }
 
     private fun turnPage(svc: AutoAccessibilityService, expectedIndex: Int = -1) {
+        // 停止后绝不能再有任何页面操作：sleep 被打断唤醒时最容易踩到这条
+        if (!running) return
         val beforePage = readPageFresh(svc)
         // 兜底：已经在最后一词就不再翻页
         if (beforePage.total > 0 && beforePage.index >= beforePage.total) {
@@ -1085,10 +1177,16 @@ object Runner {
 
     // ---------------------------------------------------------------- misc
 
+    /**
+     * 可中断休眠：被 stop() 打断时立刻返回，不再继续睡满剩下的时间。
+     * 用 interrupt 而不是切碎成小段轮询，是为了让「停止」在任意长等待里都即时生效。
+     */
     private fun sleep(ms: Long) {
+        if (!running) return
         try {
             Thread.sleep(ms)
         } catch (_: InterruptedException) {
+            // 停止时被打断：立刻返回，调用方紧接着会看到 running=false
         }
     }
 

@@ -48,8 +48,11 @@ object ParagraphRunner {
         thread = Thread({ loop(context.applicationContext) }, "paragraph-runner").apply { start() }
     }
 
+    /** 停止：置标志 + 打断休眠。悬浮窗会 stopAll() 把所有任务停一遍，日志要能去重。 */
     fun stop() {
+        if (!running) return
         running = false
+        thread?.interrupt()
         log("已停止")
     }
 

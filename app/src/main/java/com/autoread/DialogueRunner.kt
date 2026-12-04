@@ -41,8 +41,11 @@ object DialogueRunner {
         endPractice(svc)
     }
 
+    /** 停止：置标志 + 打断休眠。悬浮窗会 stopAll() 把所有任务停一遍，日志要能去重。 */
     fun stop() {
+        if (!running) return
         running = false
+        thread?.interrupt()
         log("已停止")
     }
 
@@ -162,7 +165,12 @@ object DialogueRunner {
             longPress(svc, x, y, holdMs)
             sleep(holdMs + 300)
 
-            if (waitNewText(svc, before, 15_000)) {
+            // 最后一次说完就到此为止：对方不会再有下一句，不该再空等 15 秒。
+            // （等待期间日志里的「等待对方回复超时」就是这段无效等待留下的）
+            val isLastTurn = spoken + 1 >= remaining
+            if (isLastTurn) {
+                log("第 ${doneTurns + spoken + 1} 轮是最后一轮，说完即结束，不等对方回复")
+            } else if (waitNewText(svc, before, 15_000)) {
                 val after = readEnglishTexts(svc)
                 pendingPartnerText = after.filter { it !in before }.joinToString("\n")
                     .ifBlank { after.lastOrNull().orEmpty() }

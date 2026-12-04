@@ -4,10 +4,14 @@ import android.content.Context
 
 /** 每个流程的持久化设置（目前只有单词跟读用）。 */
 object TaskSettings {
+    /** 读到新词后等示范读音播完的时长（与 TTS 合成时间重叠计算）。 */
+    const val WORD_DEMO_WAIT_MS = 1_500L
+
     private const val PREFS = "autoread_task_settings"
     private const val KEY_MIN_SCORE = "min_score"
     private const val KEY_REVIEW = "review_after_complete"
     private const val KEY_AUTO_SUBMIT = "auto_submit"
+    private const val KEY_SKIP_DEMO_WAIT = "skip_demo_wait"
     private const val KEY_WORD_TTS_PROVIDER = "word_tts_provider"
     private const val KEY_PARA_TTS_PROVIDER = "para_tts_provider"
     private const val KEY_PARA_TAIL_SECONDS = "para_tail_seconds"
@@ -39,6 +43,20 @@ object TaskSettings {
         prefs(context).edit().putBoolean(KEY_AUTO_SUBMIT, value).apply()
     }
 
+    /**
+     * 是否在读到新词时等待示范读音播完。
+     *
+     * 学习通进新词会先播放一遍示范读音，读完之前长按录音会被判无效，
+     * 所以默认等满 [WORD_DEMO_WAIT_MS]（与 TTS 合成时间重叠）。
+     * 关掉后立刻就读，适合网络很慢、或示范其实早就播完的场景。
+     */
+    fun skipDemoWait(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SKIP_DEMO_WAIT, false)
+
+    fun setSkipDemoWait(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SKIP_DEMO_WAIT, value).apply()
+    }
+
     /** 单词跟读的 TTS 方案；默认 [TtsEngine.PROVIDER_GLOBAL] 表示跟随全局配置。 */
     fun wordTtsProvider(context: Context): String =
         prefs(context).getString(KEY_WORD_TTS_PROVIDER, TtsEngine.PROVIDER_GLOBAL)
@@ -47,7 +65,7 @@ object TaskSettings {
     fun setWordTtsProvider(context: Context, value: String) {
         prefs(context).edit().putString(KEY_WORD_TTS_PROVIDER, value).apply()
     }
-
+
 
     // ------------------------------------------------------------ 段落朗读
 
@@ -82,8 +100,8 @@ object TaskSettings {
     fun setParagraphConfirmReplace(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_PARA_CONFIRM_REPLACE, value).apply()
     }
-
-
+
+
     fun paragraphAutoSubmit(context: Context): Boolean =
         prefs(context).getBoolean(KEY_PARA_AUTO_SUBMIT, false)
 
