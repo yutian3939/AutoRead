@@ -25,10 +25,10 @@ object DialogueRunner {
 
     fun isRunning(): Boolean = running
 
-    fun start(context: Context) {
+    fun start(context: Context, dryRun: Boolean = false) {
         if (running) return
         running = true
-        thread = Thread({ loop(context.applicationContext) }, "dialogue-runner").apply { start() }
+        thread = Thread({ loop(context.applicationContext, dryRun) }, "dialogue-runner").apply { start() }
     }
 
     /** 调试：只测试「结束练习 + 二次确认」，不跑对话。 */
@@ -49,7 +49,7 @@ object DialogueRunner {
         log("已停止")
     }
 
-    private fun loop(ctx: Context) {
+    private fun loop(ctx: Context, dryRun: Boolean) {
         val chat = TtsSettings.chatConfigFor(
             ctx,
             DialogueSettings.baseUrl(ctx),
@@ -119,20 +119,42 @@ object DialogueRunner {
                 log("等待对方回复完成超时，停止")
                 break
             }
-            val pageText = readEnglishTexts(svc)
+            val stats = ReadStats()
+            val pageText = readEnglishTexts(svc, detail = true, stats = stats)
+            log("读屏汇总：有文本节点 ${stats.total} 个，采信英文 ${pageText.size} 条；" +
+                "丢弃 ${stats.total - pageText.size} 条（首要原因：不可见 ${stats.invisible}／超屏 ${stats.outside}／" +
+                "含中文 ${stats.cjk}／图片 ${stats.image}／短句 ${stats.short}／" +
+                "无字母 ${stats.noLatin}／无空格长串 ${stats.token}）")
             if (pageText.isEmpty()) {
                 log("页面没有可读的英文内容")
                 sleep(1000)
                 continue
             }
             val userPrompt = if (history.length() == 0) {
-                buildUserPrompt(pageText)
+                // 页面已有进度时最后一条就是对方的上一句；全新场景才需要带上情景说明
+                if (doneTurns > 0) {
+                    log("构建接续 prompt：取页面最后 1 条（对方上一句）")
+                    "对方刚刚说：\n${pageText.last()}\n\n请给出我方下一条英文回复。"
+                } else {
+                    log("构建首轮 prompt：取页面最后 ${minOf(6, pageText.size)} 条英文")
+                    buildUserPrompt(pageText)
+                }
             } else {
                 val partner = pendingPartnerText?.takeIf { it.isNotBlank() }
                     ?: pageText.takeLast(3).joinToString("\n")
+                log(
+                    if (pendingPartnerText.isNullOrBlank()) "构建追问 prompt：对方上一条来源=页面最后 3 条（兜底）"
+                    else "构建追问 prompt：对方上一条来源=上一轮收到的新气泡"
+                )
                 "对方刚刚说：\n$partner\n\n请给出我方下一条英文回复。"
             }
             pendingPartnerText = null
+            logBlock("本轮-user", userPrompt)
+            if (dryRun) {
+                logBlock("system prompt", systemPrompt)
+                log("干跑模式：只验证读屏与 prompt 构建，不请求模型、不注入语音、不按麦")
+                break
+            }
             log("第 ${doneTurns + spoken + 1} 轮（目标 $rounds 轮）：请求回复…")
             val reply = requestChat(ctx, baseUrl, apiKey, model, systemPrompt, history, userPrompt)
             if (reply.isNullOrBlank()) {
@@ -151,6 +173,8 @@ object DialogueRunner {
             }
             log("TTS 就绪：${pcm.size} 采样")
 
+            // 新气泡会堆到 WebView 可视区之外，说话前先把对话区滚到底，基准集合才准确
+            val scrolled = scrollToBottom(svc)
             val before = readEnglishTexts(svc).toSet()
             val button = findButton(svc, "长按说话")
             val x = button?.centerX() ?: (svc.resources.displayMetrics.widthPixels / 2)
@@ -159,7 +183,7 @@ object DialogueRunner {
             val audioMs = (pcm.size * 1000L) / MicInjector.SAMPLE_RATE
             val holdMs = (audioMs + 800L).coerceIn(2500L, 30000L)
 
-            log("音频 ${audioMs}ms，长按说话 ${holdMs}ms @($x,$y)")
+            log("音频 ${audioMs}ms，长按说话 ${holdMs}ms @($x,$y)；滚动到底=$scrolled，说话前可见 ${before.size} 条")
             MicInjector.playPcm(pcm)
             sleep(60)
             longPress(svc, x, y, holdMs)
@@ -172,11 +196,14 @@ object DialogueRunner {
                 log("第 ${doneTurns + spoken + 1} 轮是最后一轮，说完即结束，不等对方回复")
             } else if (waitNewText(svc, before, 15_000)) {
                 val after = readEnglishTexts(svc)
-                pendingPartnerText = after.filter { it !in before }.joinToString("\n")
-                    .ifBlank { after.lastOrNull().orEmpty() }
-                log("已收到对方新回复")
+                val fresh = after.filter { it !in before }
+                // DOM 顺序：我方语音转写在前、对方回复在后，取最后一条作为对方的下一句
+                pendingPartnerText = fresh.lastOrNull() ?: after.lastOrNull().orEmpty()
+                log("已收到对方新回复：新增 ${fresh.size} 条（说话前 ${before.size} 条，现在 ${after.size} 条）")
+                logBlock("对方新回复", pendingPartnerText)
             } else {
                 log("等待对方回复超时")
+                logBlock("超时页面最后 3 条", readEnglishTexts(svc).takeLast(3).joinToString("\n"))
             }
             sleep(600)
             spoken++
@@ -388,29 +415,113 @@ object DialogueRunner {
         for (i in 0 until node.childCount) collectAllText(node.getChild(i), out)
     }
 
-    private fun readEnglishTexts(svc: AutoAccessibilityService): List<String> {
+    /** 一次读屏的统计：说明哪些节点被采信、哪些因为什么被丢弃。 */
+    private class ReadStats {
+        var total = 0
+        var short = 0
+        var invisible = 0
+        var cjk = 0
+        var noLatin = 0
+        var outside = 0
+        var image = 0
+        var token = 0
+    }
+
+    /**
+     * 收集页面上「像英文对话」的文本。
+     * detail=true 时逐节点打印来源（控件类/资源 id/屏幕坐标）与采信、丢弃原因，用于排查读错了什么。
+     */
+    private fun readEnglishTexts(
+        svc: AutoAccessibilityService,
+        detail: Boolean = false,
+        stats: ReadStats? = null
+    ): List<String> {
         val root = svc.rootInActiveWindow ?: return emptyList()
         val width = svc.resources.displayMetrics.widthPixels
         val out = ArrayList<String>()
-        collect(root, out, width)
+        collect(root, out, width, detail, stats)
         return out
     }
 
-    private fun collect(node: AccessibilityNodeInfo?, out: MutableList<String>, width: Int) {
+    private fun collect(
+        node: AccessibilityNodeInfo?,
+        out: MutableList<String>,
+        width: Int,
+        detail: Boolean = false,
+        stats: ReadStats? = null
+    ) {
         if (node == null) return
         val t = node.text?.toString()?.trim()
-        if (!t.isNullOrEmpty() && node.isVisibleToUser && t.length > 15) {
+        if (!t.isNullOrEmpty()) {
             val r = Rect()
             node.getBoundsInScreen(r)
+            val visible = node.isVisibleToUser
+            val long = t.length > 15
             val hasLatin = t.any { it in 'a'..'z' || it in 'A'..'Z' }
             val hasCjk = t.any { it in CJK }
-            if (hasLatin && !hasCjk && r.width() > 0 && r.left >= 0 && r.right <= width) {
-                out.add(t)
+            val inScreen = r.width() > 0 && r.left >= 0 && r.right <= width
+            // WebView 里图片节点的 text 是 base64 片段（如 4GQyvWf...Png==），不是对话内容
+            val image = node.className?.toString() == "android.widget.Image"
+            // 正常英文句子至少 3 个词；base64 / URL 这类长串没有空格
+            val sentence = t.count { it == ' ' } >= 2
+            val ok = visible && long && hasLatin && !hasCjk && inScreen && !image && sentence
+            // 互斥统计：每个节点只记首要丢弃原因，保证 采信 + 各原因 = 总节点数
+            stats?.let {
+                it.total++
+                when {
+                    !visible -> it.invisible++
+                    !inScreen -> it.outside++
+                    hasCjk -> it.cjk++
+                    image -> it.image++
+                    !long -> it.short++
+                    !hasLatin -> it.noLatin++
+                    !sentence -> it.token++
+                }
             }
+            // 只打印「含英文」的候选，避免「结束练习」「发音：90」这类中文节点刷屏
+            if (detail && (hasLatin || image)) {
+                val src = describe(node, r)
+                if (ok) {
+                    log("采信 ${t.length} 字 ← $src\n     \"${clip(t)}\"")
+                } else {
+                    val why = buildString {
+                        if (!visible) append("不可见 ")
+                        if (!inScreen) append("超屏/零宽 ")
+                        if (hasCjk) append("含中文 ")
+                        if (image) append("图片节点 ")
+                        if (!long) append("长度≤15 ")
+                        if (!sentence) append("无空格长串 ")
+                    }.trim()
+                    log("丢弃[$why] ← $src\n     \"${clip(t)}\"")
+                }
+            }
+            if (ok) out.add(t)
         }
         for (i in 0 until node.childCount) {
-            collect(node.getChild(i), out, width)
+            collect(node.getChild(i), out, width, detail, stats)
         }
+    }
+
+    /** 节点来源描述：控件类 + 资源 id + 屏幕坐标 + 两级祖先（WebView 内节点没有 id，靠祖先定位区域）。 */
+    private fun describe(node: AccessibilityNodeInfo, r: Rect): String {
+        val cls = node.className?.toString()?.substringAfterLast('.') ?: "?"
+        val id = runCatching { node.viewIdResourceName }.getOrNull()
+            ?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "-"
+        val chain = ArrayList<String>()
+        var p = runCatching { node.parent }.getOrNull()
+        while (p != null && chain.size < 2) {
+            val pc = p.className?.toString()?.substringAfterLast('.') ?: "?"
+            val pid = runCatching { p.viewIdResourceName }.getOrNull()?.substringAfterLast('/')
+            chain.add(if (pid.isNullOrBlank()) pc else "$pc#$pid")
+            p = runCatching { p.parent }.getOrNull()
+        }
+        val up = if (chain.isEmpty()) "" else " ↑" + chain.joinToString("<")
+        return "$cls#$id [${r.left},${r.top}][${r.right},${r.bottom}]$up"
+    }
+
+    private fun clip(text: String, max: Int = 90): String {
+        val one = text.replace("\r", "").replace("\n", " ⏎ ")
+        return if (one.length <= max) one else one.take(max) + "…(共 ${one.length} 字)"
     }
 
     private fun isChaoxing(svc: AutoAccessibilityService): Boolean {
@@ -510,12 +621,79 @@ object DialogueRunner {
         timeoutMs: Long
     ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
+        var logged = false
+        var polls = 0
         while (System.currentTimeMillis() < deadline && running) {
-            sleep(500)
-            val now = readEnglishTexts(svc).toSet()
-            if (now.any { it !in before }) return true
+            sleep(400)
+            // 新气泡插在列表底部且页面不会自动滚动，每次轮询都先滚到底
+            val scrolled = scrollToBottom(svc, useGesture = polls < 2)
+            if (!logged) {
+                log("等待对方回复：滚动到底=$scrolled")
+                logged = true
+            }
+            sleep(200)
+            polls++
+            val fresh = readEnglishTexts(svc).filter { it !in before }
+            // 我方语音转写先出现、对方回复后出现：等新增里有正常英文句子后，
+            // 再留 1.2 秒让对方那句渲染完，避免把转写或图片当成对方的话
+            if (fresh.any { it.count { c -> c == ' ' } >= 3 }) {
+                sleep(1200)
+                return true
+            }
         }
         return false
+    }
+
+    /** 把对话列表滚到底部：WebView 不会自动滚，新气泡会一直留在可视区外。 */
+    private fun scrollToBottom(svc: AutoAccessibilityService, useGesture: Boolean = false): Boolean {
+        val root = svc.rootInActiveWindow ?: return false
+        var moved = false
+        for (target in scrollables(root)) {
+            for (i in 0 until 12) {
+                val ok = runCatching {
+                    target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                }.getOrDefault(false)
+                if (!ok) break
+                moved = true
+                sleep(100)
+            }
+            if (moved) break
+        }
+        if (!moved && useGesture) {
+            // 节点滚动无效时用上滑手势兜底，轨迹避开底部「长按说话」按钮
+            val w = svc.resources.displayMetrics.widthPixels
+            val h = svc.resources.displayMetrics.heightPixels
+            swipe(svc, w / 2, h * 84 / 100, w / 2, h * 68 / 100, 300)
+            sleep(300)
+        }
+        return moved
+    }
+
+    private fun scrollables(node: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || out.size >= 4) return
+            if (n.isScrollable) out.add(n)
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(node)
+        return out
+    }
+
+    private fun swipe(
+        svc: AutoAccessibilityService,
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Long
+    ) {
+        val path = Path().apply {
+            moveTo(x1.toFloat(), y1.toFloat())
+            lineTo(x2.toFloat(), y2.toFloat())
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
+        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
     private fun buildUserPrompt(texts: List<String>): String {
@@ -568,10 +746,11 @@ object DialogueRunner {
         }
         val bodyText = body.toString()
         log(
-            "chat 请求：model=$model，消息 ${messages.length()} 条，" +
+            "chat 请求：model=$model，消息 ${messages.length()} 条（system 1 + 历史 ${history.length()} + 本轮 1），" +
                 "thinking=${TtsSettings.llmThinking(ctx)}，effort=${TtsSettings.llmReasoningEffort(ctx)}，" +
                 "temperature=${TtsSettings.llmTemperature(ctx)}，max_tokens=${TtsSettings.llmMaxTokens(ctx)}"
         )
+        logBlock("chat-请求体", bodyText)
         conn.outputStream.use { it.write(bodyText.toByteArray()) }
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -612,6 +791,20 @@ object DialogueRunner {
     private fun log(msg: String) {
         Log.i(TAG, msg)
         LogBus.emit(msg)
+    }
+
+    /** 多行日志块：逐行输出并带前缀，logcat 每条都带 tag，单行过长自动切段。 */
+    private fun logBlock(title: String, body: String) {
+        log("──── $title ────")
+        val text = if (body.length > 6000) body.take(6000) + "\n…（共 ${body.length} 字符，已截断）" else body
+        for (line in text.lines()) {
+            if (line.isEmpty()) {
+                log("│")
+            } else {
+                for (chunk in line.chunked(800)) log("│ $chunk")
+            }
+        }
+        log("──── /$title ────")
     }
 
     private val CJK = "的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种开美总从无情己面最女但现前些所同日手又行意动方期它头经长儿回位分爱老因很给名法间斯知世什两次使身者被高已亲其进此话常与活正感".toSet()

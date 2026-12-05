@@ -98,7 +98,7 @@ class MainActivity : DockActivity() {
             adapter = this@MainActivity.adapter
         }
 
-        // 调试入口：am start -n com.autoread/.MainActivity --es autorun paragraph
+        // 调试入口：am start -n com.autoread/.MainActivity --es autorun dialogue [--ez dry true]
         when (intent?.getStringExtra("autorun")) {
             "word" -> {
                 toast("自动启动：单词跟读")
@@ -110,7 +110,7 @@ class MainActivity : DockActivity() {
             }
             "dialogue" -> {
                 toast("自动启动：情景对话")
-                DialogueRunner.start(this)
+                DialogueRunner.start(this, dryRun = intent.getBooleanExtra("dry", false))
             }
         }
 

@@ -24,8 +24,9 @@ class RunReceiver : BroadcastReceiver() {
                 ParagraphRunner.start(context.applicationContext)
             }
             ACTION_DIALOGUE -> {
-                Log.i("AutoRead.RunReceiver", "DIALOGUE")
-                DialogueRunner.start(context.applicationContext)
+                val dry = intent.getBooleanExtra("dry", false)
+                Log.i("AutoRead.RunReceiver", "DIALOGUE dry=$dry")
+                DialogueRunner.start(context.applicationContext, dry)
             }
             ACTION_STOP -> {
                 Log.i("AutoRead.RunReceiver", "STOP")
