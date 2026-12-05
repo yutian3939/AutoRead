@@ -120,7 +120,7 @@ object ParagraphRunner {
             finish()
             return
         }
-        log("跟读文本 ${paragraph.length} 字符：${paragraph.take(60)}…")
+        logBlock("跟读文本（${paragraph.length} 字符）", paragraph)
 
         val config = TtsEngine.resolve(ctx, TaskSettings.paragraphTtsProvider(ctx))
         log("TTS 方案：${config.provider}（${config.source}）")
@@ -427,11 +427,13 @@ object ParagraphRunner {
         val root = svc.rootInActiveWindow ?: return null
         val texts = ArrayList<String>()
         collectTexts(root, texts)
-        return texts
-            .filter { it.length > 60 && it.any { c -> c in 'a'..'z' || c in 'A'..'Z' } }
-            .filter { it.none { c -> c in CJK } }
-            .maxByOrNull { it.length }
-            ?.trim()
+        val long = texts.filter { it.length > 60 && it.any { c -> c in 'a'..'z' || c in 'A'..'Z' } }
+        val english = long.filter { it.none { c -> c in CJK } }
+        val picked = english.maxByOrNull { it.length }?.trim()
+        log("读页面文本 ${texts.size} 条，长度>60 且含英文 ${long.size} 条，无中文 ${english.size} 条")
+        if (picked == null && long.isNotEmpty()) log("英文候选都含中文（CJK 表命中），未选中任何段落")
+        picked?.let { log("选中其中最长的一条：${it.length} 字符") }
+        return picked
     }
 
     private fun collectTexts(node: AccessibilityNodeInfo?, out: MutableList<String>) {
@@ -913,6 +915,19 @@ object ParagraphRunner {
     private fun log(msg: String) {
         Log.i(TAG, msg)
         LogBus.emit(msg)
+    }
+
+    /** 多行日志块：逐行带前缀输出，单行过长自动切段，避免 logcat 截断。 */
+    private fun logBlock(title: String, body: String) {
+        log("──── $title ────")
+        for (line in body.lines()) {
+            if (line.isEmpty()) {
+                log("│")
+            } else {
+                for (chunk in line.chunked(800)) log("│ $chunk")
+            }
+        }
+        log("──── /$title ────")
     }
 
     private val CJK = "的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种开美总从无情己面最女但现前些所同日手又行意动方期它头经长儿回位分爱老因很给名法间斯知世什两次使身者被高已亲其进此话常与活正感".toSet()
