@@ -1,5 +1,6 @@
 package com.autoread
 
+import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
@@ -7,7 +8,11 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.provider.Settings
 import android.util.Log
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 自动读单词。
@@ -50,6 +55,9 @@ object Runner {
 
     private var thread: Thread? = null
 
+    /** 应用 Context，供翻页点击的 Shizuku 回退使用（applicationContext，不会泄漏）。 */
+    private var appCtx: Context? = null
+
     fun recentLogLines(): List<String> = LogBus.recentLines()
 
     fun addLogListener(listener: (String) -> Unit) = LogBus.addListener(listener)
@@ -60,6 +68,7 @@ object Runner {
 
     fun start(context: Context, dryRun: Boolean, maxWords: Int = 0) {
         if (running) return
+        this.appCtx = context.applicationContext
         this.dryRun = dryRun
         this.maxWords = maxWords
         this.threshold = TaskSettings.minScore(context)
@@ -527,16 +536,52 @@ object Runner {
             sleep(1200)
         }
         sleep(900)
-        val clicked = clickText(ctx, svc, listOf("查看总结评价", "总结评价"))
-        if (!clicked) {
-            log("未找到「查看总结评价」入口，未提交")
+        // 「查看总结评价」在 WebView 里 ACTION_CLICK 会返回 true 却不跳转，
+        // 所以这里坐标点击优先，并验证页面是否真的变化，未变就在按钮内上下微调重试。
+        if (!tapTextVerified(svc, listOf("查看总结评价", "总结评价"))) {
+            log("未点动「查看总结评价」，未提交")
             return
         }
         log("已点击「查看总结评价」提交")
         sleep(1500)
-        if (clickText(ctx, svc, listOf("确认提交", "确认", "确定"))) {
+        if (tapTextVerified(svc, listOf("确认提交", "确认", "确定"))) {
             log("已点击确认提交")
         }
+    }
+
+    /**
+     * 点 WebView 里的文字按钮：坐标点击（tap）优先，并对比点击前后的页面文本验证是否生效。
+     *
+     * 中心点没反应时在按钮内部上下偏移 30px 重试，全部无效才返回 false。
+     */
+    private fun tapTextVerified(svc: AutoAccessibilityService, texts: List<String>): Boolean {
+        val root = svc.rootInActiveWindow ?: return false
+        val width = svc.resources.displayMetrics.widthPixels
+        for (text in texts) {
+            val node = findTextNode(root, text, width) ?: continue
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() <= 0 || r.height() <= 0) continue
+            val before = pageSignature(svc)
+            val cx = r.centerX().toFloat()
+            for (offset in intArrayOf(0, -30, 30)) {
+                if (!tap(svc, cx, (r.centerY() + offset).toFloat())) continue
+                sleep(1000)
+                if (pageSignature(svc) != before) return true
+                // 弹窗可能出现但文本签名相同，再单独看有没有确认按钮
+                if (findTextNode(svc.rootInActiveWindow, "确认提交", width) != null) return true
+            }
+        }
+        return false
+    }
+
+    /** 当前页面所有可见文本的签名，用来判断点击后页面是否真的变化。 */
+    private fun pageSignature(svc: AutoAccessibilityService): String {
+        val root = svc.rootInActiveWindow ?: return ""
+        val width = svc.resources.displayMetrics.widthPixels
+        val entries = ArrayList<Pair<String, Rect>>()
+        collect(root, entries, width)
+        return entries.joinToString("|") { it.first }
     }
 
 
@@ -555,32 +600,74 @@ object Runner {
         return false
     }
 
-    private fun activate(ctx: Context, svc: AutoAccessibilityService, node: AccessibilityNodeInfo): Boolean {
-        if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
-            return true
-        }
-        var parent = node.parent
-        var depth = 0
-        while (parent != null && depth < 4) {
-            if (parent.isClickable &&
-                runCatching { parent.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
-            ) {
+    /**
+     * 点击节点：无障碍 ACTION_CLICK → 手势 → shell，三级回退。
+     *
+     * @param skipSemantic 跳过前两级无障碍点击，直接用手势。翻页箭头在 WebView 上
+     *   ACTION_CLICK 会「返回 true 但页面不动」，重试时要跳过它才有意义。
+     */
+    private fun activate(
+        ctx: Context,
+        svc: AutoAccessibilityService,
+        node: AccessibilityNodeInfo,
+        skipSemantic: Boolean = false
+    ): Boolean {
+        if (!skipSemantic) {
+            if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
                 return true
             }
-            parent = parent.parent
-            depth++
+            var parent = node.parent
+            var depth = 0
+            while (parent != null && depth < 4) {
+                if (parent.isClickable &&
+                    runCatching { parent.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+                ) {
+                    return true
+                }
+                parent = parent.parent
+                depth++
+            }
         }
         val r = Rect()
         node.getBoundsInScreen(r)
         if (r.width() <= 0 || r.height() <= 0) return false
-        if (tapShort(svc, r.centerX().toFloat(), r.centerY().toFloat())) return true
+        if (tap(svc, r.centerX().toFloat(), r.centerY().toFloat())) return true
         return shellTap(ctx, r.centerX(), r.centerY())
     }
 
-    private fun tapShort(svc: AutoAccessibilityService, x: Float, y: Float): Boolean {
+    /**
+     * 坐标点击：照搬 AutoTask / ParagraphRunner 的写法。
+     *
+     * 两个关键点（60ms + null 回调的旧写法在学习通 WebView 上完全不生效）：
+     *  1. 时长用 ViewConfiguration.getTapTimeout()（约 100ms），太短会被当无效输入丢弃；
+     *  2. 必须等 onCompleted / onCancelled 回调，不能派发后就当成功。
+     */
+    private fun tap(svc: AutoAccessibilityService, x: Float, y: Float): Boolean {
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 60)
-        return svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        val duration = ViewConfiguration.getTapTimeout().toLong()
+        val stroke = GestureDescription.StrokeDescription(path, 0, duration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        val latch = CountDownLatch(1)
+        val ok = AtomicBoolean(false)
+        val dispatched = svc.dispatchGesture(
+            gesture,
+            object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    ok.set(true)
+                    latch.countDown()
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    ok.set(false)
+                    latch.countDown()
+                }
+            },
+            null
+        )
+        if (!dispatched) return false
+        latch.await(duration + 1500, TimeUnit.MILLISECONDS)
+        return ok.get()
     }
 
     /** Shizuku shell 点击（与手动 adb input tap 等价）。 */
@@ -800,10 +887,10 @@ object Runner {
         var awayLogged = false
         var lastFgCheck = 0L
         var chaoxingVisible = true
+        var unchanged = 0
         while (running) {
-            // 50ms 快轮询，只解析页码；WebView 无障碍树不会自己刷新，
-            // 所以每 300ms 在空白处拖拽一下促使它更新
-            sleep(50)
+            // 120ms 轮询页码：WebView 翻页时页码文本会先更新，多数情况下不必催刷新。
+            sleep(120)
             val now = System.currentTimeMillis()
             // 学习通的自动翻页靠 WebView 里的定时器，页面不在前台时会被系统暂停。
             // 此时不计入等待时间，避免“明明没翻页却等到超时”。
@@ -816,7 +903,7 @@ object Runner {
                 }
             }
             if (!chaoxingVisible) {
-                pausedMs += 50
+                pausedMs += 120
                 if (!awayLogged) {
                     awayLogged = true
                     log("学习通不在前台，暂停翻页计时，切回后继续等待")
@@ -828,10 +915,6 @@ object Runner {
                 log("已回到学习通，继续等待翻页")
             }
             if (now - start - pausedMs > timeoutMs) return false
-            if (now - lastNudge > 300) {
-                nudgeRefresh(svc)
-                lastNudge = now
-            }
             val idx = readProgressIndex(svc)
             if (idx > 0 && idx != oldIndex) {
                 // 二次确认，避免动画/隐藏节点造成的假页码
@@ -841,6 +924,13 @@ object Runner {
                     log("检测到自动翻页：$oldIndex → $idx（${System.currentTimeMillis() - start}ms）")
                     return true
                 }
+            }
+            // 纯轮询连续几次都读不到变化，才轻轻催一次刷新，避免屏幕持续抖动
+            unchanged++
+            if (unchanged >= 3 && now - lastNudge > 600) {
+                nudgeRefresh(svc)
+                lastNudge = now
+                unchanged = 0
             }
         }
         val finalIdx = readProgressIndex(svc)
@@ -886,65 +976,79 @@ object Runner {
         val root = chaoxingRoot(svc) ?: return EMPTY_PAGE
         val width = svc.resources.displayMetrics.widthPixels
 
-        // 当前词容器：WebView 的 DOM id 会映射成 viewIdResourceName
-        val swiper = findById(root, "wordSwiper")
-        val entries = ArrayList<Pair<String, Rect>>()
-        collect(swiper ?: root, entries, width)
+        // 只遍历一次：每个节点都要跨进程取 text / bounds，走四遍在节点多的页面上会慢一倍以上。
+        var progress: Progress? = null
+        var button: Rect? = null
+        var buttonY = Int.MIN_VALUE
+        var attempt: Int? = null
+        var completed = false
+        val texts = ArrayList<String>()
+        val wordCandidates = ArrayList<Pair<String, Rect>>()
 
-        // 页码 xxx/yyy 在容器外（轮播顶部），直接从整棵树取
-        val progress = readProgress(root, width) ?: Progress(0, 0)
-
-        // 文本仍按整棵树取：状态（未读/分数）、提示条、完成横幅都在容器外
-        val allEntries = ArrayList<Pair<String, Rect>>()
-        collect(root, allEntries, width)
-        val allTexts = allEntries.map { it.first }
-
-        val wordCandidates = entries.filter { (t, _) ->
-            t.length in 2..40 &&
-                t.matches(Regex("[A-Za-z][A-Za-z'’\\- ]{0,39}")) &&
-                t.none { it in CJK } &&
-                t.none { it in IPA }
-        }.sortedByDescending { it.second.width() }
-
-        // 操作条：优先用 text=长按说话；失败提示条里也有「再读一遍」，取最靠下的那个
-        val button = allEntries
-            .filter { (t, _) ->
-                t == "长按说话" || t == "按住说话" || t.contains("长按说话") || t.contains("再读一遍")
+        fun walk(node: AccessibilityNodeInfo?, inSwiper: Boolean) {
+            if (node == null) return
+            val rid = node.viewIdResourceName.orEmpty()
+            val swiper = inSwiper || rid.contains("wordSwiper", ignoreCase = true)
+            val t = node.text?.toString()?.trim()
+            // WebView 是横向轮播：所有词都在树里，只有当前页的节点完整落在屏幕内。
+            // 必须同时过滤不可见节点和部分移出屏幕的相邻页，否则会读到上一页的分数。
+            if (!t.isNullOrEmpty() && node.isVisibleToUser) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0 && r.left >= 0 && r.right <= width) {
+                    texts.add(t)
+                    if (progress == null) {
+                        Regex("(\\d{1,3})\\s*/\\s*(\\d{1,3})").find(t)?.let {
+                            val i = it.groupValues[1].toIntOrNull()
+                            val n = it.groupValues[2].toIntOrNull()
+                            if (i != null && n != null && n in 1..200) progress = Progress(i, n)
+                        }
+                    }
+                    // 操作条：失败提示条里也有「再读一遍」，取最靠下的那个
+                    if (t.contains("长按说话") || t.contains("按住说话") || t.contains("再读一遍")) {
+                        if (r.centerY() > buttonY) {
+                            buttonY = r.centerY()
+                            button = r
+                        }
+                    }
+                    if (t.contains("你已完成全部练习")) completed = true
+                    if (attempt == null) {
+                        Regex("第\\s*(\\d+)\\s*遍").find(t)?.let {
+                            attempt = it.groupValues[1].toIntOrNull()
+                        }
+                    }
+                    if (swiper && t.length in 2..40 &&
+                        t.matches(Regex("[A-Za-z][A-Za-z'’\\- ]{0,39}")) &&
+                        t.none { it in CJK } && t.none { it in IPA }
+                    ) {
+                        wordCandidates.add(t to r)
+                    }
+                }
             }
-            .maxByOrNull { (_, r) -> r.centerY() }
-            ?.second
-
-        val attempt = allTexts.firstNotNullOfOrNull {
-            Regex("第\\s*(\\d+)\\s*遍").find(it)?.groupValues?.get(1)?.toIntOrNull()
+            for (i in 0 until node.childCount) walk(node.getChild(i), swiper)
         }
+        walk(root, false)
 
+        val page = progress ?: Progress(0, 0)
         return Page(
-            word = if (progress.total > 0) wordCandidates.firstOrNull()?.first else null,
-            index = progress.index,
-            total = progress.total,
+            word = if (page.total > 0) {
+                wordCandidates.maxByOrNull { it.second.width() }?.first
+            } else {
+                null
+            },
+            index = page.index,
+            total = page.total,
             button = button,
-            texts = allTexts,
-            score = extractScore(allTexts),
+            texts = texts,
+            score = extractScore(texts),
             attempt = attempt,
-            completed = allTexts.any { it.contains("你已完成全部练习") }
+            completed = completed
         )
     }
 
     private data class Progress(val index: Int, val total: Int)
 
     private val EMPTY_PAGE = Page(null, 0, 0, null, emptyList(), null, null, false)
-
-    /** 按 resource-id（DOM id）找节点。 */
-    private fun findById(node: AccessibilityNodeInfo?, id: String): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val rid = node.viewIdResourceName.orEmpty()
-        if (rid.contains(id, ignoreCase = true) && node.isVisibleToUser) return node
-        for (i in 0 until node.childCount) {
-            findById(node.getChild(i), id)?.let { return it }
-        }
-        return null
-    }
-
 
     /** 取学习通的窗口根节点：活动窗口偶尔会变成悬浮窗/输入法，直接读会得到一个空页面。 */
     private fun chaoxingRoot(svc: AutoAccessibilityService): AccessibilityNodeInfo? {
@@ -959,20 +1063,6 @@ object Runner {
             if (pkg == CHAOXING_PACKAGE) w.root?.let { return it }
         }
         return active
-    }
-
-    /** 读页码：形如 1/20，取屏幕内可见的那一条。 */
-    private fun readProgress(root: AccessibilityNodeInfo, screenWidth: Int): Progress? {
-        val entries = ArrayList<Pair<String, Rect>>()
-        collect(root, entries, screenWidth)
-        for ((t, _) in entries) {
-            Regex("(\\d{1,3})\\s*/\\s*(\\d{1,3})").find(t)?.let {
-                val i = it.groupValues[1].toIntOrNull() ?: return@let
-                val n = it.groupValues[2].toIntOrNull() ?: return@let
-                if (n in 1..200) return Progress(i, n)
-            }
-        }
-        return null
     }
 
     private fun collect(
@@ -1032,11 +1122,14 @@ object Runner {
         var after = before
         var clickedArrow = false
 
-        // 优先点「下一页」箭头（Next slide），比滑动稳定
+        // 优先点「下一页」箭头（Next slide），比滑动稳定。
+        // 第一次走 activate 的无障碍点击（作者原逻辑）；它返回 true 却没翻页时，
+        // 第二次跳过无障碍点击、直接用 activate 的手势级重试。
         for (i in 0 until 3) {
-            if (!clickNextArrow(svc)) break
+            val clicked = clickNextArrow(svc, skipSemantic = i > 0)
+            if (!clicked) break
             clickedArrow = true
-            sleep(1400)
+            sleep(1200)
             after = readPageFresh(svc).index
             if (after != before) break
         }
@@ -1055,7 +1148,8 @@ object Runner {
         // 超翻修正：优先点「上一页」箭头
         var guard = 0
         while (after - before > 1 && guard < 2) {
-            if (!clickPrevArrow(svc)) {
+            val back = clickPrevArrow(svc) || clickPrevArrow(svc, skipSemantic = true)
+            if (!back) {
                 swipeRight(svc, svc.resources.displayMetrics.widthPixels, svc.resources.displayMetrics.heightPixels)
             }
             sleep(1400)
@@ -1065,49 +1159,78 @@ object Runner {
         log("手动翻页：$before → $after")
     }
 
-    private fun clickNextArrow(svc: AutoAccessibilityService): Boolean =
-        clickArrow(svc, "Next slide")
+    private fun clickNextArrow(svc: AutoAccessibilityService, skipSemantic: Boolean = false): Boolean =
+        clickArrow(svc, "Next slide", skipSemantic)
 
-    private fun clickPrevArrow(svc: AutoAccessibilityService): Boolean =
-        clickArrow(svc, "Previous slide")
+    private fun clickPrevArrow(svc: AutoAccessibilityService, skipSemantic: Boolean = false): Boolean =
+        clickArrow(svc, "Previous slide", skipSemantic)
 
-    private fun clickArrow(svc: AutoAccessibilityService, desc: String): Boolean {
+    /** 翻页箭头复用 [activate] 的三级回退（无障碍点击 → 手势 → shell）。 */
+    private fun clickArrow(
+        svc: AutoAccessibilityService,
+        desc: String,
+        skipSemantic: Boolean = false
+    ): Boolean {
         val root = svc.rootInActiveWindow ?: return false
-        val screenWidth = svc.resources.displayMetrics.widthPixels
-        val node = findArrowNode(root, desc, screenWidth) ?: return false
-        return runCatching {
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }.getOrDefault(false)
+        val metrics = svc.resources.displayMetrics
+        val node = findArrowNode(root, desc, metrics.widthPixels, metrics.heightPixels)
+            ?: return false
+        val ctx = appCtx ?: return false
+        return activate(ctx, svc, node, skipSemantic)
     }
 
+    /**
+     * 找可见的翻页箭头。
+     *
+     * 学习通页面里每个隐藏 slide 都带一套 Next/Previous slide 节点（实测一屏 40 个，多数 bounds 为 0），
+     * 只取第一个容易点到隐藏按钮，导致「点了没反应」。这里要求可见 + 完全在屏内，并取面积最大的。
+     */
     private fun findArrowNode(
         node: AccessibilityNodeInfo?,
         desc: String,
-        screenWidth: Int
+        screenWidth: Int,
+        screenHeight: Int
     ): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.contentDescription?.toString() == desc) {
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (r.width() > 0 && r.height() > 0 && r.left >= 0 && r.right <= screenWidth) {
-                return node
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = 0
+        fun walk(current: AccessibilityNodeInfo?) {
+            if (current == null) return
+            if (current.contentDescription?.toString() == desc && current.isVisibleToUser) {
+                val r = Rect()
+                current.getBoundsInScreen(r)
+                val inScreen = r.width() > 0 && r.height() > 0 &&
+                    r.left >= 0 && r.right <= screenWidth &&
+                    r.top >= 0 && r.bottom <= screenHeight
+                if (inScreen) {
+                    val area = r.width() * r.height()
+                    if (area > bestArea) {
+                        best = current
+                        bestArea = area
+                    }
+                }
             }
+            for (i in 0 until current.childCount) walk(current.getChild(i))
         }
-        for (i in 0 until node.childCount) {
-            val found = findArrowNode(node.getChild(i), desc, screenWidth)
-            if (found != null) return found
-        }
-        return null
+        walk(node)
+        return best
     }
 
     /** 读页面前先轻点空白处刷新 WebView 无障碍树，再连读两次取后一次。 */
+    /**
+     * 读页面前先轻轻刷一下刷新 WebView 无障碍树。
+     *
+     * 以前每次都要连读两遍（躲开刷新中途的旧值），单次读页变轻后只读一遍，
+     * 读不到页码时才补刷一次，省掉一半节点遍历。
+     */
     private fun readPageFresh(svc: AutoAccessibilityService): Page {
         nudgeRefresh(svc)
-        sleep(450)
-        val p1 = readPage(svc)
-        sleep(250)
-        val p2 = readPage(svc)
-        return if (p2.index != 0) p2 else p1
+        sleep(400)
+        val page = readPage(svc)
+        if (page.index > 0) return page
+        nudgeRefresh(svc)
+        sleep(400)
+        return readPage(svc)
     }
 
     private fun swipeLeft(svc: AutoAccessibilityService, mx: Int, my: Int) {
@@ -1128,10 +1251,11 @@ object Runner {
         val (x, y) = freeGesturePoint(svc)
         val path = Path().apply {
             moveTo(x, y)
-            lineTo(x, y - 40f)
+            lineTo(x, y - 20f)
             lineTo(x, y)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 160)
+        // 位移与时长都尽量小：40px/160ms 的抖动观感明显，20px/90ms 同样能触发 WebView 重排
+        val stroke = GestureDescription.StrokeDescription(path, 0, 90)
         svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
