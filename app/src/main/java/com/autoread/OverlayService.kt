@@ -416,6 +416,8 @@ class OverlayService : Service() {
                 panelY = params.y
                 val (x, y) = centerAnchor()
                 animateTo(x, y)
+                // 收起期间日志照常追加但不布局，展开后要立刻显示最新一行
+                scrollLogToBottom()
             }
         }
     }
@@ -509,6 +511,11 @@ class OverlayService : Service() {
         while (lines.size > 100) lines.removeFirst()
         logView.text = lines.joinToString("\n")
         setStatus(anyTaskRunning())
+        scrollLogToBottom()
+    }
+
+    /** 滚到最新一行（底部）。 */
+    private fun scrollLogToBottom() {
         logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 }

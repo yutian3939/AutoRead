@@ -13,6 +13,9 @@ object TaskSettings {
     private const val KEY_AUTO_SUBMIT = "auto_submit"
     private const val KEY_SKIP_DEMO_WAIT = "skip_demo_wait"
     private const val KEY_WORD_TTS_PROVIDER = "word_tts_provider"
+    private const val KEY_WORD_FALLBACK_ENABLED = "word_fallback_enabled"
+    private const val KEY_WORD_FALLBACK_SCORE = "word_fallback_score"
+    private const val KEY_WORD_FALLBACK_PROVIDER = "word_fallback_provider"
     private const val KEY_PARA_TTS_PROVIDER = "para_tts_provider"
     private const val KEY_PARA_TAIL_SECONDS = "para_tail_seconds"
     private const val KEY_PARA_AUTO_UPLOAD = "para_auto_upload"
@@ -64,6 +67,33 @@ object TaskSettings {
 
     fun setWordTtsProvider(context: Context, value: String) {
         prefs(context).edit().putString(KEY_WORD_TTS_PROVIDER, value).apply()
+    }
+
+    /**
+     * 兜底语音：某个词评分低于 [wordFallbackScore] 时，临时改用 [wordFallbackProvider]
+     * 渠道重新合成发音重读；下一个词仍用默认渠道。
+     */
+    fun wordFallbackEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_WORD_FALLBACK_ENABLED, false)
+
+    fun setWordFallbackEnabled(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_WORD_FALLBACK_ENABLED, value).apply()
+    }
+
+    fun wordFallbackScore(context: Context): Double =
+        prefs(context).getFloat(KEY_WORD_FALLBACK_SCORE, 50f).toDouble()
+
+    fun setWordFallbackScore(context: Context, value: Double) {
+        prefs(context).edit().putFloat(KEY_WORD_FALLBACK_SCORE, value.toFloat()).apply()
+    }
+
+    /** 兜底语音渠道；[TtsEngine.PROVIDER_GLOBAL] 表示没选具体渠道，兜底不生效。 */
+    fun wordFallbackProvider(context: Context): String =
+        prefs(context).getString(KEY_WORD_FALLBACK_PROVIDER, TtsEngine.PROVIDER_GLOBAL)
+            ?: TtsEngine.PROVIDER_GLOBAL
+
+    fun setWordFallbackProvider(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_WORD_FALLBACK_PROVIDER, value).apply()
     }
 
 

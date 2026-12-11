@@ -68,6 +68,41 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
+        val fallbackProvider = findViewById<MaterialAutoCompleteTextView>(R.id.input_fallback_provider)
+        fallbackProvider.setSimpleItems(providerLabels.toTypedArray())
+        val fallbackIndex =
+            providerValues.indexOf(TaskSettings.wordFallbackProvider(this)).coerceAtLeast(0)
+        fallbackProvider.setText(providerLabels[fallbackIndex], false)
+        fallbackProvider.setOnItemClickListener { _, _, position, _ ->
+            TaskSettings.setWordFallbackProvider(this, providerValues[position])
+            updateHint()
+        }
+
+        val fallbackSwitch = findViewById<MaterialSwitch>(R.id.switch_fallback)
+        val groupFallback = findViewById<android.view.View>(R.id.group_fallback)
+        fallbackSwitch.isChecked = TaskSettings.wordFallbackEnabled(this)
+        groupFallback.visibility =
+            if (fallbackSwitch.isChecked) android.view.View.VISIBLE else android.view.View.GONE
+        fallbackSwitch.setOnCheckedChangeListener { _, checked ->
+            TaskSettings.setWordFallbackEnabled(this, checked)
+            groupFallback.visibility =
+                if (checked) android.view.View.VISIBLE else android.view.View.GONE
+            updateHint()
+        }
+
+        val fallbackValueText = findViewById<TextView>(R.id.text_fallback_score_value)
+        val fallbackSlider = findViewById<Slider>(R.id.slider_fallback_score)
+        val fallbackScore = TaskSettings.wordFallbackScore(this).toFloat().coerceIn(0f, 100f)
+        fallbackSlider.value = fallbackScore
+        fallbackValueText.text = "低于 ${fallbackScore.toInt()} 分触发"
+        fallbackSlider.addOnChangeListener { _, value, fromUser ->
+            if (fromUser) {
+                fallbackValueText.text = "低于 ${value.toInt()} 分触发"
+                TaskSettings.setWordFallbackScore(this, value.toDouble())
+                updateHint()
+            }
+        }
+
         val review = findViewById<MaterialSwitch>(R.id.switch_review)
         review.isChecked = TaskSettings.reviewAfterComplete(this)
         review.setOnCheckedChangeListener { _, checked ->
@@ -97,7 +132,19 @@ class SettingsActivity : AppCompatActivity() {
             "当前设置：≥${TaskSettings.minScore(this).toInt()} 分视为通过；" +
                 (if (TaskSettings.reviewAfterComplete(this)) "完成后继续往后读" else "完成后停止") +
                 (if (TaskSettings.autoSubmit(this)) "；完成后自动提交" else "；不自动提交") +
-                (if (TaskSettings.skipDemoWait(this)) "；不等示范读音" else "；等示范读音播完")
+                (if (TaskSettings.skipDemoWait(this)) "；不等示范读音" else "；等示范读音播完") +
+                fallbackHint()
+    }
+
+    private fun fallbackHint(): String {
+        if (!TaskSettings.wordFallbackEnabled(this)) return "；兜底语音关闭"
+        val provider = TaskSettings.wordFallbackProvider(this)
+        if (provider == TtsEngine.PROVIDER_GLOBAL) return "；兜底语音未选渠道（不生效）"
+        val score = TaskSettings.wordFallbackScore(this).toInt()
+        val min = TaskSettings.minScore(this).toInt()
+        if (score <= 0 || score >= min) return "；兜底 $score 分无效（需低于通过阈值 $min 分）"
+        val label = TtsEngine.PROVIDER_LABELS[TtsEngine.PROVIDER_VALUES.indexOf(provider)]
+        return "；低于 $score 分改用「$label」"
     }
 
     companion object {

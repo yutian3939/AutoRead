@@ -13,8 +13,9 @@ import java.io.File
  */
 object Pronouncer {
 
-    fun pcm(context: Context, word: String): ShortArray? {
-        val config = TtsEngine.resolve(context, TaskSettings.wordTtsProvider(context))
+    /** @param provider 指定渠道；null 时用单词跟读的默认方案（兜底渠道复用本参数）。 */
+    fun pcm(context: Context, word: String, provider: String? = null): ShortArray? {
+        val config = TtsEngine.resolve(context, provider ?: TaskSettings.wordTtsProvider(context))
         val key = word.lowercase().replace(Regex("[^a-z'’-]"), "_")
         val dir = File(context.filesDir, "audio").apply { mkdirs() }
         val pcmFile = File(dir, "$key-${config.cacheTag}.pcm")

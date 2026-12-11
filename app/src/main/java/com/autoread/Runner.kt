@@ -53,6 +53,14 @@ object Runner {
     @Volatile
     private var skipDemoWait: Boolean = false
 
+    /** 兜底语音：评分低于该分数时临时换渠道重读；null 表示未启用。 */
+    @Volatile
+    private var fallbackScore: Double? = null
+
+    /** 兜底语音渠道（[TtsEngine.PROVIDER_GLOBAL] 表示没选具体渠道）。 */
+    @Volatile
+    private var fallbackProvider: String = TtsEngine.PROVIDER_GLOBAL
+
     private var thread: Thread? = null
 
     /** 应用 Context，供翻页点击的 Shizuku 回退使用（applicationContext，不会泄漏）。 */
@@ -75,9 +83,22 @@ object Runner {
         this.reviewAfterComplete = TaskSettings.reviewAfterComplete(context)
         this.autoSubmit = TaskSettings.autoSubmit(context)
         this.skipDemoWait = TaskSettings.skipDemoWait(context)
+        val fbProvider = TaskSettings.wordFallbackProvider(context)
+        val fbScore = TaskSettings.wordFallbackScore(context)
+        // 兜底必须真的选了渠道，且分数要低于通过阈值（否则通过判定已经先命中）
+        this.fallbackProvider = fbProvider
+        this.fallbackScore = fbScore.takeIf {
+            TaskSettings.wordFallbackEnabled(context) &&
+                fbProvider != TtsEngine.PROVIDER_GLOBAL &&
+                it > 0 && it < threshold
+        }
         log(
             "设置：最低分 ${threshold.toInt()}，回读=$reviewAfterComplete，" +
-                "自动提交=$autoSubmit，跳过示范等待=$skipDemoWait"
+                "自动提交=$autoSubmit，跳过示范等待=$skipDemoWait，" +
+                "兜底=" + (
+                fallbackScore?.let { "${it.toInt()} 分以下改用「${providerLabel(fbProvider)}」" }
+                    ?: "关闭"
+                )
         )
         running = true
         thread = Thread({ loop(context.applicationContext) }, "word-runner").apply { start() }
@@ -343,9 +364,13 @@ object Runner {
     ): Boolean {
         val word = page.word ?: return false
 
-        val holdMs = ((pcm.size * 1000L) / MicInjector.SAMPLE_RATE + 1000L).coerceIn(3000L, 6000L)
-
-        repeat(3) { i ->
+        // 默认渠道的发音；评分低于兜底线时本体原地换成兜底渠道的发音，
+        // 只在本次调用（= 当前这个单词）内生效，下一个词由 loop 重新按默认渠道合成。
+        var audio = pcm
+        var switched = false
+        var attempt = 0
+        while (attempt < 3) {
+            attempt++
             if (!running) return false
             val cur = readPage(svc)
             // 页面已经翻到别的词了：结束当前词的重复朗读
@@ -379,8 +404,10 @@ object Runner {
             }
 
             val beforeSig = cur.texts.joinToString("|")
-            log("第 ${i + 1} 次尝试 ${cur.word}：长按 ${holdMs}ms @($bx,$by)")
-            MicInjector.playPcm(pcm)
+            val holdMs = ((audio.size * 1000L) / MicInjector.SAMPLE_RATE + 1000L)
+                .coerceIn(3000L, 6000L)
+            log("第 $attempt 次尝试 ${cur.word}：长按 ${holdMs}ms @($bx,$by)")
+            MicInjector.playPcm(audio)
             sleep(60)
             longPress(svc, bx, by, holdMs)
             sleep(holdMs + 200)
@@ -390,7 +417,27 @@ object Runner {
                     log("已自动翻页（≥ ${threshold.toInt()}）")
                     return true
                 }
-                is Outcome.LowScore -> log("得分 ${outcome.score} < ${threshold.toInt()}，重读")
+                is Outcome.LowScore -> {
+                    if (!switched && fallbackScore?.let { outcome.score < it } == true) {
+                        val t0 = System.currentTimeMillis()
+                        val fb = Pronouncer.pcm(ctx, word, fallbackProvider)
+                        if (fb != null) {
+                            switched = true
+                            audio = fb
+                            // 换了发音相当于重新开始：再把 3 次机会给满
+                            attempt = 0
+                            log(
+                                "得分 ${outcome.score} < 兜底线 ${fallbackScore!!.toInt()}，" +
+                                    "临时改用「${providerLabel(fallbackProvider)}」重读" +
+                                    "（合成 ${System.currentTimeMillis() - t0}ms，下一个词恢复默认渠道）"
+                            )
+                        } else {
+                            log("兜底渠道「${providerLabel(fallbackProvider)}」合成失败，继续用默认渠道重读")
+                        }
+                    } else {
+                        log("得分 ${outcome.score} < ${threshold.toInt()}，重读")
+                    }
+                }
                 is Outcome.HighScore -> {
                     if (!expectAdvance) {
                         log("得分 ${outcome.score} ≥ ${threshold.toInt()}，通过")
@@ -1349,6 +1396,12 @@ object Runner {
     private fun log(msg: String) {
         Log.i(TAG, msg)
         LogBus.emit(msg)
+    }
+
+    /** 渠道代码 → UI 显示名，只用于日志。 */
+    private fun providerLabel(provider: String): String {
+        val i = TtsEngine.PROVIDER_VALUES.indexOf(provider)
+        return if (i >= 0) TtsEngine.PROVIDER_LABELS[i] else provider
     }
 
     private val CJK = "的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种开美总从无情己面最女但现前些所同日手又行意动方期它头经长儿回位分爱老因很给名法间斯知世什两次使身者被高已亲其进此话常与活正感".toSet()
