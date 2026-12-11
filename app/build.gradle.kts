@@ -13,8 +13,8 @@ android {
         applicationId = "com.autoread"
         minSdk = 29
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.4.2"
+        versionCode = 9
+        versionName = "1.4.3"
     }
 
     signingConfigs {
