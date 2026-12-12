@@ -1,15 +1,12 @@
 package com.autoread.task
-import android.accessibilityservice.GestureDescription
+
 import android.content.Context
-import android.graphics.Path
 import android.graphics.Rect
-import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
-import java.net.HttpURLConnection
-import java.net.URL
-import org.json.JSONArray
-import org.json.JSONObject
+import com.autoread.a11y.A11yGestures
+import com.autoread.a11y.A11yNodes
+import com.autoread.a11y.A11ySession
 import com.autoread.audio.TtsEngine
 import com.autoread.audio.VirtualMic
 import com.autoread.core.LogBus
@@ -17,30 +14,49 @@ import com.autoread.core.ShellElevation
 import com.autoread.service.AutoAccessibilityService
 import com.autoread.settings.DialogueSettings
 import com.autoread.settings.TtsSettings
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONArray
+import org.json.JSONObject
+
 /**
  * 情景对话自动化：读页面 → 调 OpenAI 兼容接口生成英文回复 → TTS 注入虚拟麦 → 长按说话。
  */
 object DialogueRunner {
     private const val TAG = "AutoRead.Dialogue"
+    private const val CHAOXING_PACKAGE = "com.chaoxing.mobile"
+
+    /** 排查「一直等页面稳定」时改成 true：打印每次签名变化的内容。 */
+    private const val DEBUG_SETTLE = false
 
     @Volatile
     private var running = false
 
     private var thread: Thread? = null
 
+    /** 本次运行的上下文：统一休眠/日志/等待/重绑。start() 前为 null。 */
+    @Volatile
+    private var session: A11ySession? = null
+
+    /** 供手势的 shell 兜底通道使用。 */
+    @Volatile
+    private var appCtx: Context? = null
+
     fun isRunning(): Boolean = running
 
-    fun start(context: Context) {
+    fun start(context: Context, dryRun: Boolean = false) {
         if (running) return
+        appCtx = context.applicationContext
+        session = A11ySession(context.applicationContext, TAG) { running }
         running = true
-        thread = Thread({ loop(context.applicationContext) }, "dialogue-runner").apply { start() }
+        thread = Thread({ loop(context.applicationContext, dryRun) }, "dialogue-runner").apply { start() }
     }
 
     /** 调试：只测试「结束练习 + 二次确认」，不跑对话。 */
     fun testEndPractice() {
         val svc = AutoAccessibilityService.instance
         if (svc == null) {
-            LogBus.emit("无障碍未连接，无法测试结束练习")
+            session?.log("无障碍未连接，无法测试结束练习") ?: LogBus.emit("无障碍未连接，无法测试结束练习")
             return
         }
         endPractice(svc)
@@ -54,7 +70,7 @@ object DialogueRunner {
         log("已停止")
     }
 
-    private fun loop(ctx: Context) {
+    private fun loop(ctx: Context, dryRun: Boolean) {
         val chat = TtsSettings.chatConfigFor(
             ctx,
             DialogueSettings.baseUrl(ctx),
@@ -78,14 +94,19 @@ object DialogueRunner {
         val autoSubmit = DialogueSettings.autoSubmit(ctx)
 
         log("情景对话启动：目标 $rounds 轮（按页面已完成的轮数补足），模型=$model，TTS=${ttsConfig.provider}（${ttsConfig.source}）")
-        if (apiKey.isBlank()) {
-            log("未填写 API Key，请在设置里填写")
-            finish()
-            return
-        }
-        if (!ensureEngine(ctx)) {
-            finish()
-            return
+        if (dryRun) {
+            // 干跑只验证「读屏 + prompt 构建」，不请求模型、不部署虚拟麦
+            log("干跑模式：跳过 API Key 检查与虚拟麦部署")
+        } else {
+            if (apiKey.isBlank()) {
+                log("未填写 API Key，请在设置里填写")
+                finish()
+                return
+            }
+            if (!ensureEngine(ctx)) {
+                finish()
+                return
+            }
         }
 
         val history = JSONArray()   // 多轮上下文：user / assistant 交替
@@ -120,24 +141,63 @@ object DialogueRunner {
                 }
             }
             if (spoken >= remaining) break
-            if (!waitReadyToSpeak(svc, 30_000)) {
+            if (!waitReadyToSpeak(svc, 30_000, requireEnabled = !dryRun)) {
                 log("等待对方回复完成超时，停止")
                 break
             }
-            val pageText = readEnglishTexts(svc)
+            val stats = ReadStats()
+            val pageText = readEnglishTexts(svc, detail = true, stats = stats)
+            log("读屏汇总：有文本节点 ${stats.total} 个，采信英文 ${pageText.size} 条；" +
+                "丢弃 ${stats.total - pageText.size} 条（首要原因：不可见 ${stats.invisible}／超屏 ${stats.outside}／" +
+                "含中文 ${stats.cjk}／图片 ${stats.image}／短句 ${stats.short}／" +
+                "无字母 ${stats.noLatin}／无空格长串 ${stats.token}）")
             if (pageText.isEmpty()) {
                 log("页面没有可读的英文内容")
                 sleep(1000)
                 continue
             }
             val userPrompt = if (history.length() == 0) {
-                buildUserPrompt(pageText)
+                // 页面已有进度时最后一条就是对方的上一句；全新场景才需要带上情景说明
+                if (doneTurns > 0) {
+                    log("构建接续 prompt：取页面最后 1 条（对方上一句）")
+                    "对方刚刚说：\n${pageText.last()}\n\n请给出我方下一条英文回复。"
+                } else {
+                    log("构建首轮 prompt：取页面最后 ${minOf(6, pageText.size)} 条英文")
+                    buildUserPrompt(pageText)
+                }
             } else {
                 val partner = pendingPartnerText?.takeIf { it.isNotBlank() }
                     ?: pageText.takeLast(3).joinToString("\n")
+                log(
+                    if (pendingPartnerText.isNullOrBlank()) "构建追问 prompt：对方上一条来源=页面最后 3 条（兜底）"
+                    else "构建追问 prompt：对方上一条来源=上一轮收到的新气泡"
+                )
                 "对方刚刚说：\n$partner\n\n请给出我方下一条英文回复。"
             }
             pendingPartnerText = null
+            logBlock("本轮-user", userPrompt)
+            if (dryRun) {
+                logBlock("system prompt", systemPrompt)
+                log("干跑：长按说话按钮位置=${findButton(svc, "长按说话")}")
+                // 顺带验证滚动：新气泡堆在可视区外，滚到底后应该能读到更多英文
+                val scrolled = scrollToBottom(svc, useGesture = true)
+                val afterScroll = readEnglishTexts(svc)
+                val anchor = pageText.lastOrNull()?.take(24)?.let { sample ->
+                    A11yNodes.find(
+                        svc,
+                        A11yNodes.NodeQuery(
+                            text = sample,
+                            textMode = A11yNodes.MatchMode.CONTAINS
+                        ),
+                        A11yNodes.Scope.WINDOWS,
+                        CHAOXING_PACKAGE
+                    )?.let { A11yNodes.visibleBounds(it, svc) }
+                }
+                log("干跑：滚动到底=$scrolled，滚动后英文 ${afterScroll.size} 条（滚动前 ${pageText.size} 条）")
+                log("干跑：末条英文可见区域=$anchor（和滚动前的坐标对比就知道手势有没有真滚动）")
+                log("干跑模式：只验证读屏与 prompt 构建，不请求模型、不注入语音、不按麦")
+                break
+            }
             log("第 ${doneTurns + spoken + 1} 轮（目标 $rounds 轮）：请求回复…")
             val reply = requestChat(ctx, baseUrl, apiKey, model, systemPrompt, history, userPrompt)
             if (reply.isNullOrBlank()) {
@@ -156,18 +216,23 @@ object DialogueRunner {
             }
             log("TTS 就绪：${pcm.size} 采样")
 
+            // 新气泡会堆到 WebView 可视区之外，说话前先把对话区滚到底，基准集合才准确
+            // useGesture=true：这个页面没有 isScrollable 节点，只能靠手势
+            val scrolled = scrollToBottom(svc, useGesture = true)
             val before = readEnglishTexts(svc).toSet()
             val button = findButton(svc, "长按说话")
-            val x = button?.centerX() ?: (svc.resources.displayMetrics.widthPixels / 2)
-            val y = button?.centerY() ?: (svc.resources.displayMetrics.heightPixels * 94 / 100)
+            // 兜底坐标也要用整屏尺寸：displayMetrics 少掉状态栏高度，94% 会落在按钮下面
+            val x = button?.centerX() ?: (A11yNodes.screenWidth(svc) / 2)
+            val y = button?.centerY() ?: (A11yNodes.screenHeight(svc) * 94 / 100)
             // 按住时长按音频实际长度计算：音频时长 + 800ms 尾部，避免长句被截断
             val audioMs = (pcm.size * 1000L) / VirtualMic.SAMPLE_RATE
             val holdMs = (audioMs + 800L).coerceIn(2500L, 30000L)
 
-            log("音频 ${audioMs}ms，长按说话 ${holdMs}ms @($x,$y)")
+            log("音频 ${audioMs}ms，长按说话 ${holdMs}ms @($x,$y)；滚动到底=$scrolled，说话前可见 ${before.size} 条")
             VirtualMic.playPcm(pcm)
             sleep(60)
-            longPress(svc, x, y, holdMs)
+            // 手势结果要记下来：注入成功但按麦失败，这一轮会被判成没读
+            if (!longPress(svc, x, y, holdMs)) log("长按说话失败：手势被系统拒绝（${A11yGestures.lastError ?: "无详情"}）")
             sleep(holdMs + 300)
 
             // 最后一次说完就到此为止：对方不会再有下一句，不该再空等 15 秒。
@@ -177,16 +242,20 @@ object DialogueRunner {
                 log("第 ${doneTurns + spoken + 1} 轮是最后一轮，说完即结束，不等对方回复")
             } else if (waitNewText(svc, before, 15_000)) {
                 val after = readEnglishTexts(svc)
-                pendingPartnerText = after.filter { it !in before }.joinToString("\n")
-                    .ifBlank { after.lastOrNull().orEmpty() }
-                log("已收到对方新回复")
+                val fresh = after.filter { it !in before }
+                // DOM 顺序：我方语音转写在前、对方回复在后，取最后一条作为对方的下一句
+                pendingPartnerText = fresh.lastOrNull() ?: after.lastOrNull().orEmpty()
+                log("已收到对方新回复：新增 ${fresh.size} 条（说话前 ${before.size} 条，现在 ${after.size} 条）")
+                logBlock("对方新回复", pendingPartnerText)
             } else {
                 log("等待对方回复超时")
+                logBlock("超时页面最后 3 条", readEnglishTexts(svc).takeLast(3).joinToString("\n"))
             }
             sleep(600)
             spoken++
         }
-        if (autoSubmit && running) {
+        // 干跑绝不提交：否则只是看一眼页面就把练习交上去了
+        if (autoSubmit && running && !dryRun) {
             val svc = AutoAccessibilityService.instance
             if (svc != null) endPractice(svc)
         }
@@ -207,7 +276,7 @@ object DialogueRunner {
             log("未找到「结束练习」按钮，放弃提交")
             return
         }
-        val clicked = clickNodeOrParent(node)
+        val clicked = A11yGestures.click(appCtx, svc, node)
         log(if (clicked) "已点击「结束练习」" else "点击「结束练习」失败")
         sleep(1500)
         val confirmLabels = listOf("确认结束", "确定结束", "确认", "确定", "提交")
@@ -225,56 +294,30 @@ object DialogueRunner {
         sleep(1500)
     }
 
+    /**
+     * 点一个文案：定位走 a11y 底座，点击走三级降级（无障碍动作 → 手势 → shell）。
+     *
+     * 原来只用 ACTION_CLICK，而学习通 WebView 里它经常返回 true 却不翻页/不响应。
+     */
     private fun clickLabel(svc: AutoAccessibilityService, label: String): Boolean {
         val node = findNodeByText(svc, label) ?: return false
-        return clickNodeOrParent(node)
+        return A11yGestures.click(appCtx, svc, node)
     }
 
-    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
-        if (runCatching { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
-            return true
-        }
-        var parent = node.parent
-        var depth = 0
-        while (parent != null && depth < 4) {
-            if (parent.isClickable &&
-                runCatching { parent.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
-            ) {
-                return true
-            }
-            parent = parent.parent
-            depth++
-        }
-        return false
-    }
-
+    /** 按文案片段定位（跨窗口；弹窗、独立面板都能命中）。 */
     private fun findNodeByText(
         svc: AutoAccessibilityService,
         text: String
-    ): AccessibilityNodeInfo? {
-        val root = svc.rootInActiveWindow ?: return null
-        val width = svc.resources.displayMetrics.widthPixels
-        return findNodeIn(root, text, width)
-    }
-
-    private fun findNodeIn(
-        node: AccessibilityNodeInfo?,
-        text: String,
-        screenWidth: Int
-    ): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val t = node.text?.toString()?.trim()
-        if (!t.isNullOrEmpty() && t.contains(text)) {
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (r.width() > 0 && r.left >= 0 && r.right <= screenWidth) return node
-        }
-        for (i in 0 until node.childCount) {
-            val found = findNodeIn(node.getChild(i), text, screenWidth)
-            if (found != null) return found
-        }
-        return null
-    }
+    ): AccessibilityNodeInfo? = A11yNodes.find(
+        svc,
+        A11yNodes.NodeQuery(
+            text = text,
+            textMode = A11yNodes.MatchMode.CONTAINS,
+            screen = A11yNodes.ScreenFilter.HORIZONTAL
+        ),
+        A11yNodes.Scope.WINDOWS,
+        CHAOXING_PACKAGE
+    )
 
     private fun finish() {
         running = false
@@ -285,8 +328,8 @@ object DialogueRunner {
 
     private fun ensureEngine(ctx: Context): Boolean {
         // 麦克风已经部署过：写 PCM 不需要 shell 身份，不必再跑 instrumentation。
-        // 反复提权会解绑无障碍服务，而 MIUI/HyperOS 上重绑经常不生效（表现为“无障碍服务未连接”）。
-        // isHealthy() 而非 isDeployed：见 VirtualMic.isHealthy 的注释
+        // 反复提权会解绑无障碍服务，而 MIUI/HyperOS 上重绑经常不生效（表现为"无障碍服务未连接"）。
+        // 用 isHealthy() 而不是 isDeployed：轨道可能已经失效但标志还在，见 VirtualMic 的注释。
         if (VirtualMic.isHealthy()) {
             log("虚拟麦克风已在运行，跳过提权")
             return true
@@ -304,7 +347,10 @@ object DialogueRunner {
                 sleep(400)
                 log(if (attempt == 0) "Shizuku 提权…" else "重新提权…")
                 val ok = kotlinx.coroutines.runBlocking {
-                    ShellElevation.elevate(ctx, kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO))
+                    ShellElevation.elevate(
+                        ctx,
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+                    )
                 }
                 if (!ok) {
                     log("提权失败，请检查 Shizuku")
@@ -317,8 +363,9 @@ object DialogueRunner {
             }
             val r = VirtualMic.start(ctx)
             if (r.isSuccess) {
-                // 同 WordRunner：不再 release()。身份要一直持有，
-                // 否则录音 session 重建时会因缺少 MODIFY_AUDIO_ROUTING 而静默失效。
+                // 不再 release()：身份要一直持有，否则录音 session 重建时会因缺少
+                // MODIFY_AUDIO_ROUTING 而静默失效（采到真实环境音）。
+                sleep(600)
                 engineReady = true
                 break
             }
@@ -333,7 +380,7 @@ object DialogueRunner {
             return false
         }
         if (AutoAccessibilityService.instance == null) {
-            rebindAccessibility(ctx)
+            A11ySession.ensureAccessibility(ctx)
             var waited = 0
             while (waited < 6000 && AutoAccessibilityService.instance == null && running) {
                 sleep(400)
@@ -343,36 +390,9 @@ object DialogueRunner {
         return AutoAccessibilityService.instance != null
     }
 
-    private fun rebindAccessibility(ctx: Context) {
-        val expected = ctx.packageName + "/" + AutoAccessibilityService::class.java.name
-        val cr = ctx.contentResolver
-        val current = Settings.Secure.getString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
-        val others = current.split(':').filter { it.isNotBlank() && it != expected }
-        val off = others.joinToString(":")
-        val on = if (off.isBlank()) expected else "$off:$expected"
-        val exec = com.indidevs.android.shellom.integrations.shizuku.ShizukuExecutor(autoRequestPermission = false)
-        runCatching {
-            kotlinx.coroutines.runBlocking {
-                exec.execute("settings put secure enabled_accessibility_services '$off'")
-            }
-            sleep(300)
-            kotlinx.coroutines.runBlocking {
-                exec.execute("settings put secure enabled_accessibility_services '$on'")
-                exec.execute("settings put secure accessibility_enabled 1")
-            }
-        }
-        log("已通过 Shizuku 重绑无障碍")
-    }
-
-    private fun waitForService(): AutoAccessibilityService? {
-        var waited = 0
-        while (waited < 5000 && running) {
-            AutoAccessibilityService.instance?.let { return it }
-            sleep(300)
-            waited += 300
-        }
-        return AutoAccessibilityService.instance
-    }
+    /** 等无障碍连上（5 秒）。重绑逻辑已收进 [A11ySession.ensureAccessibility]。 */
+    private fun waitForService(): AutoAccessibilityService? =
+        session?.awaitService(5000, 300) ?: AutoAccessibilityService.instance
 
     // ------------------------------------------------------------ page
 
@@ -381,69 +401,163 @@ object DialogueRunner {
      * 学习通每完成一轮用户朗读都会插入一条「发音：xx」评分，用它计数最稳。
      */
     private fun countCompletedTurns(svc: AutoAccessibilityService): Int {
-        return readAllTexts(svc).count { it.matches(Regex("^发音\\s*[:：].*")) }
+        return allTextsOfPage(svc).count { it.matches(Regex("^发音\\s*[:：].*")) }
     }
 
-    /** 读取整棵树的所有文本（不要求可见）。 */
-    private fun readAllTexts(svc: AutoAccessibilityService): List<String> {
-        val root = svc.rootInActiveWindow ?: return emptyList()
+    /**
+     * 页面上的全部文本（不要求可见、不要求在屏内）。
+     *
+     * 用 [A11yNodes.entries] 单次遍历取快照：轮数统计与「页面是否稳定」都基于它，
+     * 反复走无障碍树会明显拖慢对话节奏。
+     */
+    private fun allTextsOfPage(svc: AutoAccessibilityService): List<String> =
+        A11yNodes.entries(
+            svc,
+            pkg = CHAOXING_PACKAGE,
+            scope = A11yNodes.Scope.WINDOWS,
+            visibleOnly = false,
+            onScreenOnly = false
+        ).map { it.text }.filter { it.isNotBlank() }
+
+    /** 一次读屏的统计：说明哪些节点被采信、哪些因为什么被丢弃。 */
+    private class ReadStats {
+        var total = 0
+        var short = 0
+        var invisible = 0
+        var cjk = 0
+        var noLatin = 0
+        var outside = 0
+        var image = 0
+        var token = 0
+    }
+
+    /**
+     * 收集页面上「像英文对话」的文本。
+     * detail=true 时逐节点打印来源（控件类/资源 id/屏幕坐标）与采信、丢弃原因，用于排查读错了什么。
+     *
+     * 过滤规则是实测定出来的，不要放宽：
+     * - WebView 里 Image 节点的 text 是 base64 片段（`4GQyvWf…Png==`），不是对话内容；
+     * - 正常英文句子至少 3 个词，base64 / URL 这类长串没有空格；
+     * - 界面上的「发音：90」「结束练习」是中文，靠 CJK 表排除。
+     *
+     * 屏幕宽度必须用 [A11yNodes.screenWidth]（整屏），不能用 displayMetrics ——
+     * 后者少掉状态栏 142px，底部「长按说话」一带会被误判离屏。
+     */
+    private fun readEnglishTexts(
+        svc: AutoAccessibilityService,
+        detail: Boolean = false,
+        stats: ReadStats? = null
+    ): List<String> {
+        val width = A11yNodes.screenWidth(svc)
         val out = ArrayList<String>()
-        collectAllText(root, out)
-        return out
-    }
-
-    private fun collectAllText(node: AccessibilityNodeInfo?, out: MutableList<String>) {
-        if (node == null) return
-        node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
-        for (i in 0 until node.childCount) collectAllText(node.getChild(i), out)
-    }
-
-    private fun readEnglishTexts(svc: AutoAccessibilityService): List<String> {
-        val root = svc.rootInActiveWindow ?: return emptyList()
-        val width = svc.resources.displayMetrics.widthPixels
-        val out = ArrayList<String>()
-        collect(root, out, width)
-        return out
-    }
-
-    private fun collect(node: AccessibilityNodeInfo?, out: MutableList<String>, width: Int) {
-        if (node == null) return
-        val t = node.text?.toString()?.trim()
-        if (!t.isNullOrEmpty() && node.isVisibleToUser && t.length > 15) {
-            val r = Rect()
-            node.getBoundsInScreen(r)
+        for (e in A11yNodes.entries(
+            svc,
+            pkg = CHAOXING_PACKAGE,
+            scope = A11yNodes.Scope.WINDOWS,
+            visibleOnly = false,
+            onScreenOnly = false
+        )) {
+            val t = e.text
+            if (t.isEmpty()) continue
+            val r = e.rect
+            val visible = runCatching { e.node.isVisibleToUser }.getOrDefault(false)
+            val long = t.length > 15
             val hasLatin = t.any { it in 'a'..'z' || it in 'A'..'Z' }
             val hasCjk = t.any { it in CJK }
-            if (hasLatin && !hasCjk && r.width() > 0 && r.left >= 0 && r.right <= width) {
-                out.add(t)
+            val inScreen = r.width() > 0 && r.left >= 0 && r.right <= width
+            val image = e.className == "android.widget.Image"
+            val sentence = t.count { it == ' ' } >= 2
+            val ok = visible && long && hasLatin && !hasCjk && inScreen && !image && sentence
+            // 互斥统计：每个节点只记首要丢弃原因，保证 采信 + 各原因 = 总节点数
+            stats?.let {
+                it.total++
+                when {
+                    !visible -> it.invisible++
+                    !inScreen -> it.outside++
+                    hasCjk -> it.cjk++
+                    image -> it.image++
+                    !long -> it.short++
+                    !hasLatin -> it.noLatin++
+                    !sentence -> it.token++
+                }
             }
+            // 只打印「含英文」的候选，避免「结束练习」「发音：90」这类中文节点刷屏
+            if (detail && (hasLatin || image)) {
+                val src = describe(e)
+                if (ok) {
+                    log("采信 ${t.length} 字 ← $src\n     \"${clip(t)}\"")
+                } else {
+                    val why = buildString {
+                        if (!visible) append("不可见 ")
+                        if (!inScreen) append("超屏/零宽 ")
+                        if (hasCjk) append("含中文 ")
+                        if (image) append("图片节点 ")
+                        if (!long) append("长度≤15 ")
+                        if (!sentence) append("无空格长串 ")
+                    }.trim()
+                    log("丢弃[$why] ← $src\n     \"${clip(t)}\"")
+                }
+            }
+            if (ok) out.add(t)
         }
-        for (i in 0 until node.childCount) {
-            collect(node.getChild(i), out, width)
+        return out
+    }
+
+    /** 节点来源描述：控件类 + 资源 id + 屏幕坐标 + 两级祖先（WebView 内节点没有 id，靠祖先定位区域）。 */
+    private fun describe(e: A11yNodes.Entry): String {
+        val cls = e.className.substringAfterLast('.').ifBlank { "?" }
+        val id = e.id.substringAfterLast('/').ifBlank { "-" }
+        val chain = ArrayList<String>()
+        var p = runCatching { e.node.parent }.getOrNull()
+        while (p != null && chain.size < 2) {
+            val cur: AccessibilityNodeInfo = p
+            val pc = cur.className?.toString()?.substringAfterLast('.') ?: "?"
+            val pid = runCatching { cur.viewIdResourceName }.getOrNull()?.substringAfterLast('/')
+            chain.add(if (pid.isNullOrBlank()) pc else "$pc#$pid")
+            p = runCatching { cur.parent }.getOrNull()
         }
+        val up = if (chain.isEmpty()) "" else " ↑" + chain.joinToString("<")
+        return "$cls#$id [${e.rect.left},${e.rect.top}][${e.rect.right},${e.rect.bottom}]$up"
+    }
+
+    private fun clip(text: String, max: Int = 90): String {
+        val one = text.replace("\r", "").replace("\n", " ⏎ ")
+        return if (one.length <= max) one else one.take(max) + "…(共 ${one.length} 字)"
     }
 
     private fun isChaoxing(svc: AutoAccessibilityService): Boolean {
-        val pkg = svc.rootInActiveWindow?.packageName?.toString() ?: return false
-        return pkg == "com.chaoxing.mobile"
+        val root = A11yNodes.appRoot(svc, CHAOXING_PACKAGE) ?: return false
+        return runCatching { root.packageName?.toString() }.getOrNull() == CHAOXING_PACKAGE
     }
 
-    /** 等待「长按说话」可用：页面文本稳定 1.2 秒，且按钮节点 enabled。 */
-    private fun waitReadyToSpeak(svc: AutoAccessibilityService, timeoutMs: Long): Boolean {
+    /**
+     * 等待页面稳定 1.2 秒；[requireEnabled] 时还要「长按说话」按钮 enabled。
+     *
+     * 干跑不需要按钮可用（只读页面、不按麦），否则练习已结束或按钮被禁用时
+     * 连读屏都测不了。
+     */
+    private fun waitReadyToSpeak(
+        svc: AutoAccessibilityService,
+        timeoutMs: Long,
+        requireEnabled: Boolean = true
+    ): Boolean {
         var lastSig = ""
         var lastChange = System.currentTimeMillis()
         val deadline = System.currentTimeMillis() + timeoutMs
         var loggedWaiting = false
         while (System.currentTimeMillis() < deadline) {
-            val sig = allTexts(svc)
+            val sig = allTextsOfPage(svc).joinToString("|")
             val now = System.currentTimeMillis()
             if (sig != lastSig) {
+                if (DEBUG_SETTLE && lastSig.isNotEmpty()) {
+                    log("页面变化：${lastSig.length}→${sig.length} 字，末尾=\"${sig.takeLast(40)}\"")
+                }
                 lastSig = sig
                 lastChange = now
             }
             val node = findButtonNode(svc, "长按说话")
-            val enabled = node?.isEnabled ?: false
-            if (now - lastChange > 1200 && enabled) {
+            val enabled = node?.let { n -> runCatching { n.isEnabled }.getOrDefault(false) } ?: false
+            if (now - lastChange > 1200 && (enabled || !requireEnabled)) {
                 return true
             }
             if (!loggedWaiting) {
@@ -455,63 +569,34 @@ object DialogueRunner {
         return false
     }
 
-    private fun allTexts(svc: AutoAccessibilityService): String {
-        val root = svc.rootInActiveWindow ?: return ""
-        val sb = StringBuilder()
-        appendTexts(root, sb)
-        return sb.toString()
-    }
+    /** 「长按说话」按钮节点（精确文案，要求横向完整在屏内）。 */
+    private fun findButtonNode(svc: AutoAccessibilityService, label: String): AccessibilityNodeInfo? =
+        A11yNodes.find(
+            svc,
+            A11yNodes.NodeQuery(text = label, screen = A11yNodes.ScreenFilter.HORIZONTAL),
+            A11yNodes.Scope.WINDOWS,
+            CHAOXING_PACKAGE
+        )
 
-    private fun appendTexts(node: AccessibilityNodeInfo?, sb: StringBuilder) {
-        if (node == null) return
-        node.text?.toString()?.takeIf { it.isNotBlank() }?.let { sb.append(it).append('|') }
-        for (i in 0 until node.childCount) {
-            appendTexts(node.getChild(i), sb)
-        }
-    }
-
-    private fun findButtonNode(svc: AutoAccessibilityService, label: String): AccessibilityNodeInfo? {
-        val root = svc.rootInActiveWindow ?: return null
-        val width = svc.resources.displayMetrics.widthPixels
-        return findButtonNodeIn(root, label, width)
-    }
-
-    private fun findButtonNodeIn(
-        node: AccessibilityNodeInfo?,
-        label: String,
-        screenWidth: Int
-    ): AccessibilityNodeInfo? {
-        if (node == null) return null
-        val t = node.text?.toString()
-        if (!t.isNullOrEmpty() && t.trim() == label) {
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (r.width() > 0 && r.left >= 0 && r.right <= screenWidth) return node
-        }
-        for (i in 0 until node.childCount) {
-            val found = findButtonNodeIn(node.getChild(i), label, screenWidth)
-            if (found != null) return found
-        }
-        return null
-    }
-
+    /**
+     * 按钮的可见边界（可能含子文案，所以用包含匹配）。
+     *
+     * 取 [A11yNodes.visibleBounds] 而不是 boundsInScreen：滚动容器里被裁掉的部分
+     * 点不到，按可见区域算中点才稳。
+     */
     private fun findButton(svc: AutoAccessibilityService, label: String): Rect? {
-        val root = svc.rootInActiveWindow ?: return null
-        return findButtonIn(root, label)
-    }
-
-    private fun findButtonIn(node: AccessibilityNodeInfo?, label: String): Rect? {
-        if (node == null) return null
-        val t = node.text?.toString()
-        if (!t.isNullOrEmpty() && t.contains(label) && node.isVisibleToUser) {
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (r.width() > 0) return r
-        }
-        for (i in 0 until node.childCount) {
-            findButtonIn(node.getChild(i), label)?.let { return it }
-        }
-        return null
+        val node = A11yNodes.find(
+            svc,
+            A11yNodes.NodeQuery(
+                text = label,
+                textMode = A11yNodes.MatchMode.CONTAINS,
+                screen = A11yNodes.ScreenFilter.HORIZONTAL
+            ),
+            A11yNodes.Scope.WINDOWS,
+            CHAOXING_PACKAGE
+        ) ?: return null
+        val r = A11yNodes.visibleBounds(node, svc)
+        return if (r.width() > 0 && r.height() > 0) r else null
     }
 
     private fun waitNewText(
@@ -520,12 +605,76 @@ object DialogueRunner {
         timeoutMs: Long
     ): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
+        var logged = false
+        var polls = 0
         while (System.currentTimeMillis() < deadline && running) {
-            sleep(500)
-            val now = readEnglishTexts(svc).toSet()
-            if (now.any { it !in before }) return true
+            sleep(400)
+            // 新气泡插在列表底部且页面不会自动滚动，每次轮询都先滚到底
+            val scrolled = scrollToBottom(svc, useGesture = polls < 2)
+            if (!logged) {
+                log("等待对方回复：滚动到底=$scrolled")
+                logged = true
+            }
+            sleep(200)
+            polls++
+            val fresh = readEnglishTexts(svc).filter { it !in before }
+            // 我方语音转写先出现、对方回复后出现：等新增里有正常英文句子后，
+            // 再留 1.2 秒让对方那句渲染完，避免把转写或图片当成对方的话
+            if (fresh.any { it.count { c -> c == ' ' } >= 3 }) {
+                sleep(1200)
+                return true
+            }
         }
         return false
+    }
+
+    /**
+     * 把对话列表滚到底部：WebView 不会自动滚，新气泡会一直留在可视区外。
+     *
+     * 实测学习通这个页面**没有任何 isScrollable 节点**（滚动区在 WebView 内部，
+     * 不暴露给无障碍），所以节点滚动基本必然失败，真正起作用的是上滑手势兜底。
+     *
+     * @param useGesture false 时只做节点滚动（轮询期间用，省时间）；
+     *                   true 时节点不动就补一次上滑手势。
+     * @return 是否有任一通道真的产生了滚动（含手势兜底）。
+     */
+    private fun scrollToBottom(svc: AutoAccessibilityService, useGesture: Boolean = false): Boolean {
+        val root = A11yNodes.appRoot(svc, CHAOXING_PACKAGE) ?: return false
+        var moved = false
+        for (target in scrollables(root)) {
+            for (i in 0 until 12) {
+                val ok = runCatching {
+                    target.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                }.getOrDefault(false)
+                if (!ok) break
+                moved = true
+                sleep(100)
+            }
+            if (moved) break
+        }
+        if (!moved && useGesture) {
+            // 节点滚动无效时用上滑手势兜底，轨迹避开底部「长按说话」按钮。
+            // 走 A11yGestures：它会等 onCompleted，且与其它手势全局串行 ——
+            // 直接 dispatchGesture 发出去就不管，会和长按说话撞车并被系统丢弃。
+            val w = A11yNodes.screenWidth(svc)
+            val h = A11yNodes.screenHeight(svc)
+            val ok = A11yGestures.swipe(svc, w / 2, h * 84 / 100, w / 2, h * 68 / 100, steps = 10)
+            log("节点滚动无效，改用上滑手势兜底：$ok")
+            sleep(300)
+            return ok
+        }
+        return moved
+    }
+
+    private fun scrollables(node: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || out.size >= 4) return
+            if (n.isScrollable) out.add(n)
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(node)
+        return out
     }
 
     private fun buildUserPrompt(texts: List<String>): String {
@@ -578,10 +727,11 @@ object DialogueRunner {
         }
         val bodyText = body.toString()
         log(
-            "chat 请求：model=$model，消息 ${messages.length()} 条，" +
+            "chat 请求：model=$model，消息 ${messages.length()} 条（system 1 + 历史 ${history.length()} + 本轮 1），" +
                 "thinking=${TtsSettings.llmThinking(ctx)}，effort=${TtsSettings.llmReasoningEffort(ctx)}，" +
                 "temperature=${TtsSettings.llmTemperature(ctx)}，max_tokens=${TtsSettings.llmMaxTokens(ctx)}"
         )
+        logBlock("chat-请求体", bodyText)
         conn.outputStream.use { it.write(bodyText.toByteArray()) }
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
@@ -606,22 +756,40 @@ object DialogueRunner {
 
     // ------------------------------------------------------------ gesture
 
-    private fun longPress(svc: AutoAccessibilityService, x: Int, y: Int, durationMs: Long) {
-        val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
-        svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
-    }
+    /**
+     * 长按说话。
+     *
+     * 必须走 [A11yGestures.longPress]：它会等 onCompleted，且与滚动等其它手势全局串行。
+     * 原来的 `dispatchGesture(..., null, null)` 发出去就不管，调用方无从知道手势是否
+     * 真被系统接受 —— 最坏情况是声音已经注入、按麦却被丢弃，这一轮静默作废。
+     */
+    private fun longPress(svc: AutoAccessibilityService, x: Int, y: Int, durationMs: Long): Boolean =
+        A11yGestures.longPress(svc, x, y, durationMs)
 
     private fun sleep(ms: Long) {
-        try {
-            Thread.sleep(ms)
-        } catch (_: InterruptedException) {
-        }
+        session?.sleep(ms) ?: runCatching { Thread.sleep(ms) }
     }
 
     private fun log(msg: String) {
-        Log.i(TAG, msg)
-        LogBus.emit(msg)
+        val s = session
+        if (s != null) s.log(msg) else {
+            Log.i(TAG, msg)
+            LogBus.emit(msg)
+        }
+    }
+
+    /** 多行日志块：逐行输出并带前缀，logcat 每条都带 tag，单行过长自动切段。 */
+    private fun logBlock(title: String, body: String) {
+        log("──── $title ────")
+        val text = if (body.length > 6000) body.take(6000) + "\n…（共 ${body.length} 字符，已截断）" else body
+        for (line in text.lines()) {
+            if (line.isEmpty()) {
+                log("│")
+            } else {
+                for (chunk in line.chunked(800)) log("│ $chunk")
+            }
+        }
+        log("──── /$title ────")
     }
 
     private val CJK = "的一是了我不人在他有这个上们来到时大地为子中你说生国年着就那和要她出也得里后自以会家可下而过天去能对小多然于心学么之都好看起发当没成只如事把还用第样道想作种开美总从无情己面最女但现前些所同日手又行意动方期它头经长儿回位分爱老因很给名法间斯知世什两次使身者被高已亲其进此话常与活正感".toSet()
