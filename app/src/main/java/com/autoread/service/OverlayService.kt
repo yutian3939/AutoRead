@@ -50,6 +50,9 @@ class OverlayService : Service() {
     private lateinit var ball: View
     private lateinit var toggleBtn: ImageButton
     private var collapsed = false
+
+    /** 用户拖动后的纵向位置；null 表示还没拖过，仍按垂直居中摆放。 */
+    private var panelY: Int? = null
     private var downRawX = 0f
     private var downRawY = 0f
     private var lastRawX = 0f
@@ -151,11 +154,12 @@ class OverlayService : Service() {
                 params.y += dy.toInt()
                 runCatching { windowManager.updateViewLayout(panel, params) }
             }
-            // 松手后弹性回到屏幕居中位置
+            // 松手后只把横向拉回屏幕居中，纵向停在用户拖到的位置
             onDragEnd = { moved ->
                 if (moved) {
-                    val (x, y) = centerAnchor()
-                    animateTo(x, y)
+                    val h = if (panel.height > 0) panel.height else dp(240f)
+                    panelY = params.y.coerceIn(0, (screenH() - h).coerceAtLeast(0))
+                    animateTo((screenW() - panelWidth) / 2, panelY ?: params.y)
                 }
             }
         }
@@ -334,10 +338,15 @@ class OverlayService : Service() {
 
     private fun screenH(): Int = resources.displayMetrics.heightPixels
 
-    /** 展开态锚点：屏幕水平居中、垂直居中 */
+    /**
+     * 展开态锚点：横向始终屏幕居中，纵向用 [panelY]（用户拖到哪就停在哪），
+     * 没拖过时默认垂直居中。
+     */
     private fun centerAnchor(): Pair<Int, Int> {
         val h = if (panel.height > 0) panel.height else dp(240f)
-        return (screenW() - panelWidth) / 2 to (screenH() - h) / 2
+        val centeredY = (screenH() - h) / 2
+        val y = (panelY ?: centeredY).coerceIn(0, (screenH() - h).coerceAtLeast(0))
+        return (screenW() - panelWidth) / 2 to y
     }
 
     /** 收起态锚点：贴最近一侧边缘，左右各留 5% 屏宽，上下不超出 5%~95% 屏高 */
@@ -405,10 +414,13 @@ class OverlayService : Service() {
             expandedGroup.visibility = View.VISIBLE
             collapsedGroup.visibility = View.GONE
             runCatching { windowManager.updateViewLayout(panel, params) }
-            // 布局完成后回到屏幕居中
+            // 布局完成后：横向回正居中，纵向沿用当前窗口位置（球在哪展开就在哪）
             afterPanelLayout {
+                panelY = params.y
                 val (x, y) = centerAnchor()
                 animateTo(x, y)
+                // 收起期间日志照常追加但不布局，展开后要立刻显示最新一行
+                scrollLogToBottom()
             }
         }
     }
@@ -502,6 +514,11 @@ class OverlayService : Service() {
         while (lines.size > 100) lines.removeFirst()
         logView.text = lines.joinToString("\n")
         setStatus(anyTaskRunning())
+        scrollLogToBottom()
+    }
+
+    /** 滚到最新一行（底部）。 */
+    private fun scrollLogToBottom() {
         logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
     }
 }

@@ -144,6 +144,32 @@ class TtsSettingsActivity : DockActivity() {
             Toast.makeText(this, "已填入 Qwen3-TTS 模板，音色名改成服务端 voices/ 里的名字", Toast.LENGTH_LONG).show()
         }
 
+        findViewById<MaterialButton>(R.id.btn_tmpl_preset_voicestudio).setOnClickListener {
+            tmplMethod.setText("POST", false)
+            TtsSettings.setTmplMethod(this, "POST")
+            tmplUrl.setText(
+                "http://电脑IP:3901/v1/audio/speech?pin=你的PIN"
+            )
+            // Content-Type 代码会自动补，这里留空即可；共享端口若要求 Key，就填在「接口 Key」里
+            tmplHeaders.setText("")
+            tmplBody.setText(
+                "{" +
+                    '"' + "model" + '"' + ": " + '"' + "tts-1" + '"' + ", " +
+                    '"' + "input" + '"' + ": " + '"' + "{{text}}" + '"' + ", " +
+                    '"' + "voice" + '"' + ": " + '"' + "{{voice}}" + '"' + ", " +
+                    '"' + "response_format" + '"' + ": " + '"' + "mp3" + '"' +
+                    "}"
+            )
+            tmplVoice.setText("default")
+            Toast.makeText(
+                this,
+                "已填入 VoiceStudio 模板：把 IP:端口 和 PIN 换成你自己的；" +
+                    "音色填档案名（如 DLX）或 default。" +
+                    "模板只做合成，克隆请用「VoiceStudio 语音接口」方案",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
         previewText = findViewById(R.id.input_preview_text)
         voiceCustomBaseUrl = findViewById(R.id.input_voice_custom_base_url)
         voiceCustomKey = findViewById(R.id.input_voice_custom_api_key)
