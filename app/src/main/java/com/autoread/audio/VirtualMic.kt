@@ -78,29 +78,25 @@ object VirtualMic {
         // 线程状态、track.state 全都正常，只有播放头不再前进。
         // 结果就是：注入端以为自己还在写，录音端听到的却是真实麦克风。
         //
-        // 所以用「播放头最近有没有前进」判活，而不是靠返回值。
-        val head = runCatching { t.playbackHeadPosition }.getOrDefault(-1)
-        if (head < 0) return false
-        if (head != lastHeadPosition) {
-            lastHeadPosition = head
-            lastHeadAdvanceAt = System.currentTimeMillis()
+        // **心跳由喂音线程在 writeFrame 里持续记录，这里只读时间戳**。
+        // 不能在这里「和上次调用时的播放头比较」：那样停滞窗口是按**调用间隔**算的。
+        // 单词跟读 3~6 秒调用一次，能及时发现问题；情景对话一轮 40 秒才调用一次，
+        // 两次之间播放头只要动过一次就会被判健康 —— 即使轨道早就死了。
+        val stalled = System.currentTimeMillis() - lastHeadAdvanceAt
+        if (stalled < HEAD_STALL_MS) {
+            stallLogged = false
             return true
         }
-        // 播放头没动：给一个宽限期（录音间隙本来就会短暂停住）
-        val stalled = System.currentTimeMillis() - lastHeadAdvanceAt
-        if (stalled >= HEAD_STALL_MS) {
-            // 只记一次，避免每个词刷屏
-            if (!stallLogged) {
-                stallLogged = true
-                Log.e(
-                    TAG,
-                    "playback head stalled ${stalled}ms at $head " +
-                        "(writeFailStreak=$writeFailStreak) → 判定注入轨已断，需要重新部署"
-                )
-            }
-            return false
+        // 只记一次，避免每个词刷屏
+        if (!stallLogged) {
+            stallLogged = true
+            Log.e(
+                TAG,
+                "playback head stalled ${stalled}ms (last=${lastHeadPosition}, " +
+                    "writeFailStreak=$writeFailStreak) → 判定注入轨已断，需要重新部署"
+            )
         }
-        return true
+        return false
     }
 
     /** 播放头停滞的告警只打一次，重新部署后复位。 */
@@ -261,6 +257,13 @@ object VirtualMic {
                 Log.i(TAG, "track write recovered after $writeFailStreak failures")
             }
             writeFailStreak = 0
+            // 心跳：喂音线程自己确认播放头有没有前进。判活只看这个时间戳，
+            // 与外部调用 isHealthy() 的频率无关。
+            val head = runCatching { t.playbackHeadPosition }.getOrDefault(-1)
+            if (head >= 0 && head != lastHeadPosition) {
+                lastHeadPosition = head
+                lastHeadAdvanceAt = System.currentTimeMillis()
+            }
             return true
         }
         writeFailStreak++
@@ -281,6 +284,21 @@ object VirtualMic {
     /** 连续写失败计数；成功一帧就清零。 */
     @Volatile
     private var writeFailStreak = 0
+
+    /**
+     * 一行诊断文本，排查「跑着跑着没声音」时打进日志。
+     *
+     * 关键字段：`headAgo` 是播放头上一次前进距今的毫秒数 —— 它是判活的唯一依据，
+     * 一旦接近 [HEAD_STALL_MS] 就说明注入端已经写不进（或被写阻塞）了。
+     */
+    fun status(): String {
+        val t = track
+        val state = t?.let { runCatching { it.state }.getOrDefault(-1) } ?: -1
+        val head = t?.let { runCatching { it.playbackHeadPosition }.getOrDefault(-1) } ?: -1
+        val headAgo = if (lastHeadAdvanceAt <= 0) -1L else System.currentTimeMillis() - lastHeadAdvanceAt
+        return "healthy=${isHealthy()} deployed=$isDeployed state=$state head=$head " +
+            "headAgo=${headAgo}ms writeFail=$writeFailStreak playing=$isPlaying"
+    }
 
     /** 连续失败多少帧判定轨道死亡（20ms/帧 → 60 帧 ≈ 1.2 秒）。 */
     private const val DEAD_STREAK = 60

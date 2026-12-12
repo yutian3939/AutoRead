@@ -399,10 +399,10 @@ object WordRunner {
      */
     private fun ensureEngineBeforeSpeak(ctx: Context): Boolean {
         if (VirtualMic.isHealthy()) return true
-        log("虚拟麦克风已失效，重新部署…")
+        log("虚拟麦克风已失效（${VirtualMic.status()}），重新部署…")
         if (VirtualMic.isDeployed) VirtualMic.stop()
         val ok = ensureEngine(ctx)
-        if (ok) log("虚拟麦克风已恢复")
+        if (ok) log("虚拟麦克风已恢复：${VirtualMic.status()}")
         return ok
     }
 

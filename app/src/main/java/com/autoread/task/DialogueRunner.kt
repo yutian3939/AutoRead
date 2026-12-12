@@ -365,12 +365,14 @@ object DialogueRunner {
      * 检查过一次，所以跑几轮之后就不出声了。
      */
     private fun ensureMicBeforeSpeak(ctx: Context): Boolean {
+        // 每轮留一行证据：掉麦时靠它定位是「轨道断了」还是「身份没了」
+        log("麦克风：${VirtualMic.status()}，提权=${ShellElevation.isElevated}")
         if (VirtualMic.isHealthy()) return true
         log("虚拟麦克风已失效，重新部署…")
         if (VirtualMic.isDeployed) VirtualMic.stop()
         val ok = ensureEngine(ctx)
         if (ok) {
-            log("虚拟麦克风已恢复")
+            log("虚拟麦克风已恢复：${VirtualMic.status()}")
         } else {
             log("虚拟麦克风恢复失败，停止：继续跑只会录到静音")
         }
