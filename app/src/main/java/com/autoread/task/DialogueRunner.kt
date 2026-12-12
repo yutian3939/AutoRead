@@ -240,6 +240,8 @@ object DialogueRunner {
             val audioMs = (pcm.size * 1000L) / VirtualMic.SAMPLE_RATE
             val holdMs = (audioMs + INJECT_DELAY_MS + 800L).coerceIn(2500L, 45000L)
 
+            // 每轮都确认麦还活着：这一轮录不到声音的话，后面全是白跑
+            if (!ensureMicBeforeSpeak(ctx)) break
             log("音频 ${audioMs}ms，长按说话 ${holdMs}ms @($x,$y)；滚动到底=$scrolled，说话前可见 ${before.size} 条")
             // 录音真正开始有一段初始化延迟（实测约 1.5~2 秒）。先播的话开头会被吞掉：
             // 一次 21 秒的合成音频，页面只转写出后半句「All ecolab near a nature reserve」。
@@ -259,6 +261,10 @@ object DialogueRunner {
             val pressed = longPress(svc, x, y, holdMs)
             injector.join(3000)
             if (!pressed) log("长按说话失败：手势被系统拒绝（${A11yGestures.lastError ?: "无详情"}）")
+            // 录制过程中失效的话，这一轮页面只录到静音，日志里要能看出来
+            if (!VirtualMic.isHealthy()) {
+                log("注意：本轮录音期间虚拟麦克风失效，页面这一段可能是静音")
+            }
             sleep(IF_SETTLE_MS)
 
             // 最后一次说完就到此为止：对方不会再有下一句，不该再空等 15 秒。
@@ -348,6 +354,27 @@ object DialogueRunner {
     private fun finish() {
         running = false
         log("情景对话结束")
+    }
+
+    /**
+     * 说话前确认虚拟麦还活着，不活着就地重建。
+     *
+     * 情景对话每轮都会让学习通打开、关闭一次录音会话，系统的音频策略跟着变，
+     * loopback 轨道会失效 —— 而此时 `write()` 仍然返回成功，页面录到的是静音。
+     * 单词跟读早就有这个逐词自愈（`ensureEngineBeforeSpeak`），这里之前只在启动时
+     * 检查过一次，所以跑几轮之后就不出声了。
+     */
+    private fun ensureMicBeforeSpeak(ctx: Context): Boolean {
+        if (VirtualMic.isHealthy()) return true
+        log("虚拟麦克风已失效，重新部署…")
+        if (VirtualMic.isDeployed) VirtualMic.stop()
+        val ok = ensureEngine(ctx)
+        if (ok) {
+            log("虚拟麦克风已恢复")
+        } else {
+            log("虚拟麦克风恢复失败，停止：继续跑只会录到静音")
+        }
+        return ok
     }
 
     // ------------------------------------------------------------ engine
