@@ -6,6 +6,7 @@ import android.util.Log
 import com.autoread.a11y.A11yProbe
 import com.autoread.a11y.A11yTreeDump
 import com.autoread.audio.MicProbe
+import com.autoread.audio.VirtualMic
 import com.autoread.task.DialogueRunner
 import com.autoread.task.ParagraphRunner
 import com.autoread.task.WordRunner
@@ -50,6 +51,11 @@ class RunReceiver : BroadcastReceiver() {
                 Log.i("AutoRead.RunReceiver", "MIC_TEST watchSeconds=$watch forceRedeploy=$force")
                 MicProbe.start(context.applicationContext, watch, force)
             }
+            ACTION_MIC_WIDE -> {
+                val on = intent.getBooleanExtra("on", true)
+                Log.i("AutoRead.RunReceiver", "MIC_WIDE on=$on")
+                VirtualMic.setWideSources(context.applicationContext, on)
+            }
             ACTION_A11Y_PROBE -> {
                 val gestures = intent.getBooleanExtra("gestures", false)
                 val pkg = intent.getStringExtra("pkg")
@@ -77,6 +83,7 @@ class RunReceiver : BroadcastReceiver() {
         const val ACTION_DUMP = "com.autoread.DUMP"
         const val ACTION_END = "com.autoread.END_PRACTICE"
         const val ACTION_MIC = "com.autoread.MIC_TEST"
+        const val ACTION_MIC_WIDE = "com.autoread.MIC_WIDE"
         const val ACTION_DIALOGUE = "com.autoread.DIALOGUE"
         const val ACTION_PARAGRAPH = "com.autoread.PARAGRAPH"
         const val ACTION_A11Y_PROBE = "com.autoread.A11Y_PROBE"

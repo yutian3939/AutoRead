@@ -119,6 +119,53 @@ object VirtualMic {
      */
     private const val HEAD_STALL_MS = 2_000L
 
+    private const val PREFS = "virtual_mic"
+    private const val PREF_WIDE_SOURCES = "wide_sources"
+
+    /**
+     * 注入任务覆盖的录音源。
+     *
+     * 默认只有 [MediaRecorder.AudioSource.DEFAULT] / MIC / VOICE_COMMUNICATION ——
+     * 这三类是目前流程实测走到的源；源越多，策略越容易和系统里其它录音方互相干扰
+     * （早期一次挂 7 个源的版本并不稳）。
+     *
+     * 但学习通不同练习项可能换录音源（VOICE_RECOGNITION 等）。源不在任务列表里时
+     * 策略不生效，录音会直接落到真实麦克风 —— 症状正是「注入了却录到环境声」。
+     * 用 MIC_WIDE 广播可以验证这个假设：
+     *
+     *     adb shell am broadcast -n com.autoread/.service.RunReceiver \
+     *       -a com.autoread.MIC_WIDE --ez on true
+     *
+     * 改完要重建轨道才生效（见 [setWideSources] 的日志提示）。
+     */
+    private fun sourcesOf(context: Context): IntArray {
+        val base = intArrayOf(
+            MediaRecorder.AudioSource.DEFAULT,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        )
+        val wide = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PREF_WIDE_SOURCES, false)
+        if (!wide) return base
+        return base + intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.UNPROCESSED,
+            MediaRecorder.AudioSource.CAMCORDER,
+            MediaRecorder.AudioSource.VOICE_PERFORMANCE
+        )
+    }
+
+    /** 切换宽源模式（调试开关）。**不会**自动重建轨道：先 stop() 再 start() 才生效。 */
+    fun setWideSources(context: Context, on: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(PREF_WIDE_SOURCES, on).apply()
+        Log.i(TAG, "wide sources=$on（需 stop + start 重建轨道后才生效）")
+    }
+
+    fun isWideSources(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PREF_WIDE_SOURCES, false)
+
     fun start(context: Context): Result<Unit> = runCatching {
         // 注意：这里必须用 isHealthy() 而不是 isDeployed。残留的 isDeployed=true 配上
         // 已经失效的 track（身份没了、轨被拒）会让流程一直读不上分，症状是分数恒定为
@@ -136,14 +183,9 @@ object VirtualMic {
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
 
-        val mission = AudioMission(
-            format,
-            intArrayOf(
-                MediaRecorder.AudioSource.DEFAULT,
-                MediaRecorder.AudioSource.MIC,
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION
-            )
-        )
+        val sources = sourcesOf(context)
+        Log.i(TAG, "mission sources=${sources.joinToString()}")
+        val mission = AudioMission(format, sources)
 
         val h = VMicEngine(context).deployMic(mission)
         // 关键：adoptShellPermissionIdentity 对 audioserver 的生效是异步的（Android 16 上实测
