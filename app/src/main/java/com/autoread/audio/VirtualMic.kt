@@ -32,6 +32,10 @@ object VirtualMic {
 
     private var feeder: Thread? = null
 
+    /**
+     * 待播放的 PCM。写入方可能是业务线程（例如情景对话在按下麦克风后延迟注入），
+     * 读取方是 [feedLoop]，必须 volatile，否则注入可能长时间不被看到。
+     */
     @Volatile
     private var pending: ShortArray? = null
 

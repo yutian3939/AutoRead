@@ -26,6 +26,18 @@ object DialogueRunner {
     private const val TAG = "AutoRead.Dialogue"
     private const val CHAOXING_PACKAGE = "com.chaoxing.mobile"
 
+    /** 松手后等页面把录音提交进列表的时间（后续靠 waitNewText 轮询，不必等太久）。 */
+    private const val IF_SETTLE_MS = 800L
+
+    /**
+     * 按下之后延迟多久才开始注入音频。
+     *
+     * 学习通的录音组件从按下到真正开始采集有 1.5~2 秒的初始化时间，期间注入的音频
+     * 会直接丢掉（表现为转写缺开头，例如「Yeah, I once stayed at a sm」整段消失）。
+     * 这个值计入 holdMs，所以调大不会切结尾，只会让每轮多出对应时长的静音。
+     */
+    private const val INJECT_DELAY_MS = 1500L
+
     /** 排查「一直等页面稳定」时改成 true：打印每次签名变化的内容。 */
     private const val DEBUG_SETTLE = false
 
@@ -224,16 +236,30 @@ object DialogueRunner {
             // 兜底坐标也要用整屏尺寸：displayMetrics 少掉状态栏高度，94% 会落在按钮下面
             val x = button?.centerX() ?: (A11yNodes.screenWidth(svc) / 2)
             val y = button?.centerY() ?: (A11yNodes.screenHeight(svc) * 94 / 100)
-            // 按住时长按音频实际长度计算：音频时长 + 800ms 尾部，避免长句被截断
+            // 按住时长 = 注入延迟 + 音频时长 + 800ms 尾部，避免长句结尾被切
             val audioMs = (pcm.size * 1000L) / VirtualMic.SAMPLE_RATE
-            val holdMs = (audioMs + 800L).coerceIn(2500L, 30000L)
+            val holdMs = (audioMs + INJECT_DELAY_MS + 800L).coerceIn(2500L, 45000L)
 
             log("音频 ${audioMs}ms，长按说话 ${holdMs}ms @($x,$y)；滚动到底=$scrolled，说话前可见 ${before.size} 条")
-            VirtualMic.playPcm(pcm)
-            sleep(60)
+            // 录音真正开始有一段初始化延迟（实测约 1.5~2 秒）。先播的话开头会被吞掉：
+            // 一次 21 秒的合成音频，页面只转写出后半句「All ecolab near a nature reserve」。
+            // 所以按下之后再延迟一点才开始注入，并把这个延迟算进 holdMs。
+            val injector = Thread({
+                sleep(INJECT_DELAY_MS)
+                VirtualMic.playPcm(pcm)
+            }, "dialogue-inject").apply {
+                isDaemon = true
+                start()
+            }
+            // longPress 会一直阻塞到手势 onCompleted，也就是松手那一刻才返回，
+            // 所以这里**不能再等一个 holdMs** —— 那是上一版「发出去就不管」的补偿，
+            // 换成阻塞实现后会变成双倍等待（20 秒的句子要多空等 20 秒）。
+            // 松手之后只需留一点时间让页面把这段录音提交进列表。
             // 手势结果要记下来：注入成功但按麦失败，这一轮会被判成没读
-            if (!longPress(svc, x, y, holdMs)) log("长按说话失败：手势被系统拒绝（${A11yGestures.lastError ?: "无详情"}）")
-            sleep(holdMs + 300)
+            val pressed = longPress(svc, x, y, holdMs)
+            injector.join(3000)
+            if (!pressed) log("长按说话失败：手势被系统拒绝（${A11yGestures.lastError ?: "无详情"}）")
+            sleep(IF_SETTLE_MS)
 
             // 最后一次说完就到此为止：对方不会再有下一句，不该再空等 15 秒。
             // （等待期间日志里的「等待对方回复超时」就是这段无效等待留下的）
