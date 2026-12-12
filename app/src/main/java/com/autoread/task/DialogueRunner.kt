@@ -39,6 +39,12 @@ object DialogueRunner {
      */
     private const val INJECT_DELAY_MS = 1500L
 
+    /** 单轮请求 AI 回复的最多尝试次数（失败退避 2s、4s）。 */
+    private const val CHAT_ATTEMPTS = 3
+
+    /** 连续这么多次读不到英文就判定页面不对，停止（别原地死循环）。 */
+    private const val EMPTY_READ_LIMIT = 6
+
     /** 排查「一直等页面稳定」时改成 true：打印每次签名变化的内容。 */
     private const val DEBUG_SETTLE = false
 
@@ -136,12 +142,25 @@ object DialogueRunner {
         var doneTurns = -1        // 页面已经完成的轮数，首次拿到无障碍服务后统计
         var spoken = 0            // 本次已经朗读的轮数
         var remaining = 0
+        /** 是否按计划读完了。只有它为 true 才会替用户结束/提交练习。 */
+        var completed = false
+        /**
+         * 中途的致命错误（接口失败、TTS 失败、麦克风失效…）。
+         *
+         * 有值就**绝不**替用户结束练习：以前接口一失败就 break，出来又顺手点了
+         * 「结束练习」，等于把一次没做完的练习交上去了。
+         */
+        var fatalError: String? = null
+        var emptyReads = 0        // 连续读不到英文的计数，防止原地死循环
         while (running) {
             if (!running) break
-            val svc = waitForService() ?: run {
-                log("无障碍服务未连接")
+            val attached = waitForService()
+            if (attached == null) {
+                fatalError = "无障碍服务未连接"
+                log(fatalError!!)
                 break
             }
+            val svc = attached
             // 必须停留在学习通页面，且等对方完全回复完、按钮可用后再读页面和按麦
             var waitedForApp = 0
             while (running && !isChaoxing(svc) && waitedForApp < 10_000) {
@@ -149,7 +168,8 @@ object DialogueRunner {
                 waitedForApp += 500
             }
             if (!isChaoxing(svc)) {
-                log("当前不在学习通页面，停止（请先切到情景对话页）")
+                fatalError = "当前不在学习通页面"
+                log("${fatalError!!}，停止（请先切到情景对话页）")
                 break
             }
             // 统计页面上已经完成的轮数（每轮用户说话后都会出现一条「发音：xx」评分）
@@ -159,12 +179,17 @@ object DialogueRunner {
                 log("页面已完成 $doneTurns 轮，设置 $rounds 轮，还需 $remaining 轮")
                 if (remaining == 0) {
                     log("已达到设置的轮数，不再朗读")
+                    completed = true
                     break
                 }
             }
-            if (spoken >= remaining) break
+            if (spoken >= remaining) {
+                completed = true
+                break
+            }
             if (!waitReadyToSpeak(svc, 30_000, requireEnabled = !dryRun)) {
-                log("等待对方回复完成超时，停止")
+                fatalError = "等待对方回复完成超时"
+                log("${fatalError!!}，停止")
                 break
             }
             val stats = ReadStats()
@@ -174,10 +199,16 @@ object DialogueRunner {
                 "含中文 ${stats.cjk}／图片 ${stats.image}／短句 ${stats.short}／" +
                 "无字母 ${stats.noLatin}／无空格长串 ${stats.token}）")
             if (pageText.isEmpty()) {
-                log("页面没有可读的英文内容")
+                emptyReads++
+                log("页面没有可读的英文内容（连续第 $emptyReads 次）")
+                if (emptyReads >= EMPTY_READ_LIMIT) {
+                    fatalError = "连续 $emptyReads 次读不到英文内容"
+                    break
+                }
                 sleep(1000)
                 continue
             }
+            emptyReads = 0
             val userPrompt = if (history.length() == 0) {
                 // 页面已有进度时最后一条就是对方的上一句；全新场景才需要带上情景说明
                 if (doneTurns > 0) {
@@ -221,9 +252,10 @@ object DialogueRunner {
                 break
             }
             log("第 ${doneTurns + spoken + 1} 轮（目标 $rounds 轮）：请求回复…")
-            val reply = requestChat(ctx, baseUrl, apiKey, model, systemPrompt, history, userPrompt)
+            val reply = requestChatWithRetry(ctx, baseUrl, apiKey, model, systemPrompt, history, userPrompt)
             if (reply.isNullOrBlank()) {
-                log("生成回复失败")
+                fatalError = "生成回复失败（已重试 $CHAT_ATTEMPTS 次）"
+                log("${fatalError!!}，停止；练习保持打开，可稍后重试")
                 break
             }
             log("AI 回复：$reply")
@@ -233,7 +265,8 @@ object DialogueRunner {
 
             val pcm = TtsEngine.synthesize(ctx, reply, ttsConfig)
             if (pcm == null || pcm.isEmpty()) {
-                log("TTS 失败（当前方案不可用，可在设置里换方案）")
+                fatalError = "TTS 合成失败"
+                log("${fatalError!!}（当前方案不可用，可在设置里换方案）")
                 break
             }
             log("TTS 就绪：${pcm.size} 采样")
@@ -252,13 +285,23 @@ object DialogueRunner {
 
             // 每轮都确认麦还活着：这一轮录不到声音的话，后面全是白跑
             logMicStatus()
-            if (!MicEngine.ensureBeforeSpeak(ctx, ::log)) break
+            if (!MicEngine.ensureBeforeSpeak(ctx, ::log)) {
+                fatalError = "虚拟麦克风不可用"
+                break
+            }
             log("音频 ${audioMs}ms，长按说话 ${holdMs}ms @($x,$y)；滚动到底=$scrolled，说话前可见 ${before.size} 条")
             // 录音真正开始有一段初始化延迟（实测约 1.5~2 秒）。先播的话开头会被吞掉：
             // 一次 21 秒的合成音频，页面只转写出后半句「All ecolab near a nature reserve」。
             // 所以按下之后再延迟一点才开始注入，并把这个延迟算进 holdMs。
             val injector = Thread({
                 sleep(INJECT_DELAY_MS)
+                // 就在录音真正开始采集的这一刻记录：录音方用的是哪个 AudioSource。
+                // 注入任务只对声明过的源生效，录音方换了源就会「注入了却录到环境声」，
+                // 而此时注入端一切正常（判活通过、播放头照走），只能靠这行日志区分。
+                log(
+                    "录音源诊断：页面当前录音源=${VirtualMic.activeRecordingSources(ctx)}，" +
+                        "注入任务声明=${VirtualMic.declaredSources(ctx)}"
+                )
                 VirtualMic.playPcm(pcm)
             }, "dialogue-inject").apply {
                 isDaemon = true
@@ -297,12 +340,49 @@ object DialogueRunner {
             sleep(600)
             spoken++
         }
-        // 干跑绝不提交：否则只是看一眼页面就把练习交上去了
-        if (autoSubmit && running && !dryRun) {
+        // 只有「按计划读完了」才替用户结束/提交练习。
+        //
+        // 干跑绝不提交（看一眼页面就把练习交上去）；中途出错也不提交（接口/TTS/麦克风
+        // 失败时把半截练习交上去，用户没有任何补救机会）。这两种情况都只把练习留在
+        // 打开状态，由用户决定继续还是手动结束。
+        if (!completed) {
+            val why = fatalError ?: if (!running) "已被手动停止" else "轮数未完成"
+            log("未完成计划轮数（$why），练习保持打开，不自动结束/提交")
+        }
+        if (completed && autoSubmit && running && !dryRun) {
             val svc = AutoAccessibilityService.instance
             if (svc != null) endPractice(svc)
         }
         finish()
+    }
+
+    /**
+     * 请求 AI 回复，失败重试。
+     *
+     * 单次请求失败太常见了（网络抖动、接口 5xx、超时），原来一次失败就终止整条流程，
+     * 用户看到的就是「跑了两轮突然结束了」。
+     *
+     * @return 成功时返回内容；重试都失败（或被停止）返回 null。
+     */
+    private fun requestChatWithRetry(
+        ctx: Context,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        history: JSONArray,
+        userPrompt: String
+    ): String? {
+        for (attempt in 1..CHAT_ATTEMPTS) {
+            val reply = requestChat(ctx, baseUrl, apiKey, model, systemPrompt, history, userPrompt)
+            if (!reply.isNullOrBlank()) return reply
+            if (attempt == CHAT_ATTEMPTS) return null
+            val waitMs = (attempt * 2_000L)
+            log("生成回复失败（第 $attempt/$CHAT_ATTEMPTS 次），${waitMs / 1000} 秒后重试；练习不会结束")
+            if (!isRunning()) return null
+            sleep(waitMs)
+        }
+        return null
     }
 
     /** 点击左下角「结束练习」，并处理二次确认。 */

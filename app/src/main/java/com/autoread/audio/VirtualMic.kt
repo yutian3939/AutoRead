@@ -166,6 +166,46 @@ object VirtualMic {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(PREF_WIDE_SOURCES, false)
 
+    /** 本次部署声明的录音源（诊断用，例如 `48k sources=DEFAULT,MIC,VOICE_COMMUNICATION`）。 */
+    fun declaredSources(context: Context): String = sourcesOf(context).joinToString(",") { sourceName(it) }
+
+    /**
+     * 当前**正在录音的会话**用的 AudioSource。
+     *
+     * 这是「注入了却录到环境声」唯一可靠的判据：注入任务只对声明过的源生效，
+     * 录音方一旦用了别的源（不同品牌的策略、不同练习项都可能换源），策略不命中，
+     * 录音就直接落到真实麦克风 —— 而注入端一切正常（`isHealthy()=true`、播放头照走）。
+     *
+     * 需要 `MODIFY_AUDIO_ROUTING`，提权后本进程一直持有 shell 身份，能查。
+     *
+     * @return 形如 `VOICE_RECOGNITION(6)`；没有活动录音时是 `none`；被系统拒绝时说明原因。
+     */
+    fun activeRecordingSources(context: Context): String = runCatching {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val configs = am.activeRecordingConfigurations
+        if (configs.isNullOrEmpty()) {
+            "none"
+        } else {
+            configs.joinToString(",") { "${sourceName(it.audioSource)}(${it.audioSource})" }
+        }
+    }.getOrElse { "查询失败:${it.javaClass.simpleName}" }
+
+    /** AudioSource 常量名，日志里比数字好读。 */
+    private fun sourceName(src: Int): String = when (src) {
+        MediaRecorder.AudioSource.DEFAULT -> "DEFAULT"
+        MediaRecorder.AudioSource.MIC -> "MIC"
+        MediaRecorder.AudioSource.VOICE_UPLINK -> "VOICE_UPLINK"
+        MediaRecorder.AudioSource.VOICE_DOWNLINK -> "VOICE_DOWNLINK"
+        MediaRecorder.AudioSource.VOICE_CALL -> "VOICE_CALL"
+        MediaRecorder.AudioSource.CAMCORDER -> "CAMCORDER"
+        MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
+        MediaRecorder.AudioSource.REMOTE_SUBMIX -> "REMOTE_SUBMIX"
+        MediaRecorder.AudioSource.UNPROCESSED -> "UNPROCESSED"
+        MediaRecorder.AudioSource.VOICE_PERFORMANCE -> "VOICE_PERFORMANCE"
+        else -> "SRC#$src"
+    }
+
     fun start(context: Context): Result<Unit> = runCatching {
         // 注意：这里必须用 isHealthy() 而不是 isDeployed。残留的 isDeployed=true 配上
         // 已经失效的 track（身份没了、轨被拒）会让流程一直读不上分，症状是分数恒定为
@@ -184,7 +224,7 @@ object VirtualMic {
             .build()
 
         val sources = sourcesOf(context)
-        Log.i(TAG, "mission sources=${sources.joinToString()}")
+        Log.i(TAG, "mission sources=${sources.joinToString(", ") { sourceName(it) }}")
         val mission = AudioMission(format, sources)
 
         val h = VMicEngine(context).deployMic(mission)
@@ -213,7 +253,9 @@ object VirtualMic {
             isDaemon = true
             start()
         }
-        Log.i(TAG, "virtual mic deployed: $format")
+        // 部署时一般还没有活动录音（none）；这一行主要是确认这条查询通道本身可用
+        // （需要 MODIFY_AUDIO_ROUTING，提权后本进程一直持有 shell 身份）。
+        Log.i(TAG, "virtual mic deployed: $format；当前活动录音源=${activeRecordingSources(context)}")
     }
 
     /**
