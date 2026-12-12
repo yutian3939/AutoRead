@@ -19,7 +19,7 @@
         android:usesCleartextTraffic="true">
 
         <activity
-            android:name=".MainActivity"
+            android:name=".ui.MainActivity"
             android:exported="true"
             android:theme="@style/Theme.AutoRead.Dock"
             android:screenOrientation="portrait">
@@ -30,34 +30,34 @@
         </activity>
 
         <activity
-            android:name=".SettingsActivity"
+            android:name=".ui.WordSettingsActivity"
             android:exported="false" />
 
         <activity
-            android:name=".DialogueSettingsActivity"
+            android:name=".ui.DialogueSettingsActivity"
             android:exported="false" />
 
         <activity
-            android:name=".ParagraphSettingsActivity"
+            android:name=".ui.ParagraphSettingsActivity"
             android:exported="false" />
 
         <activity
-            android:name=".TtsSettingsActivity"
+            android:name=".ui.TtsSettingsActivity"
             android:exported="false"
             android:theme="@style/Theme.AutoRead.Dock" />
 
         <activity
-            android:name=".LlmSettingsActivity"
+            android:name=".ui.LlmSettingsActivity"
             android:exported="false"
             android:theme="@style/Theme.AutoRead.Dock" />
 
         <activity
-            android:name=".AboutActivity"
+            android:name=".ui.AboutActivity"
             android:exported="false"
             android:theme="@style/Theme.AutoRead.Dock" />
 
         <service
-            android:name=".AutoAccessibilityService"
+            android:name=".service.AutoAccessibilityService"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
@@ -69,12 +69,12 @@
         </service>
 
         <service
-            android:name=".KeepAliveService"
+            android:name=".service.KeepAliveService"
             android:exported="false"
             android:foregroundServiceType="specialUse" />
 
         <service
-            android:name=".OverlayService"
+            android:name=".service.OverlayService"
             android:exported="false"
             android:foregroundServiceType="specialUse" />
 
@@ -87,13 +87,14 @@
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <receiver
-            android:name=".RunReceiver"
+            android:name=".service.RunReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="com.autoread.RUN" />
                 <action android:name="com.autoread.STOP" />
                 <action android:name="com.autoread.DUMP" />
                 <action android:name="com.autoread.END_PRACTICE" />
+                <action android:name="com.autoread.A11Y_PROBE" />
             </intent-filter>
         </receiver>
     </application>
