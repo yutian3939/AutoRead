@@ -14,33 +14,72 @@ AutoRead 是一个 Android 上的免 root 自动化工具，核心能力有三�
 
 ## 2. 目录结构
 
+源码按职责分包。**新增代码请放进对应包，不要堆在根目录。**
+
 ```
 app/src/main/java/com/autoread/
-├── MainActivity.kt            主界面：运行环境状态 + 流程列表
-├── TaskAdapter.kt             流程卡片适配器
-├── AutomationTask.kt          流程抽象、注册表、两个流程的实现
-├── SettingsActivity.kt        单词跟读设置页
-├── DialogueSettingsActivity.kt 情景对话设置页
-├── TaskSettings.kt            单词跟读持久化设置
-├── DialogueSettings.kt        情景对话持久化设置
-├── Runner.kt                  单词跟读流程（读屏/打分/翻页）
-├── DialogueRunner.kt          情景对话流程（LLM + TTS + 注入）
-├── OverlayService.kt          悬浮窗（任务切换/开始停止/日志）
-├── Elevation.kt               Shizuku 提权封装
-├── MicInjector.kt             虚拟麦克风注入
-├── Pronouncer.kt              有道发音下载 + MP3 解码 + 重采样
-├── LogBus.kt                  全局日志总线
-├── AutoAccessibilityService.kt 无障碍服务
-├── RunReceiver.kt             调试广播（RUN/STOP/DUMP/END_PRACTICE）
-├── DebugDump.kt               无障碍树 dump
-├── KeepAliveService.kt        前台保活
-├── DragHandleView.kt          悬浮窗拖动条
-└── AppInfo.kt                 构建时间戳
+├── a11y/                    无障碍底座：三条流程共用的定位与手势
+│   ├── A11yNodes.kt         定位：跨窗口遍历、屏幕过滤、多条件查询、可见边界
+│   ├── A11yGestures.kt      手势：点击/长按/滑动/拖拽/滚动/微拖刷新，串行 + 等回调
+│   ├── A11ySession.kt       运行上下文：可中止休眠、waitUntil、重绑无障碍
+│   ├── A11yProbe.kt         无障碍自检探针（广播触发）
+│   └── A11yTreeDump.kt      无障碍树 dump 到 logcat
+│
+├── core/                    基础设施
+│   ├── LogBus.kt            全局日志总线（300 行环形缓冲）
+│   ├── ShellElevation.kt    Shizuku + am instrument 提权封装
+│   └── BuildInfo.kt         构建时间戳（主页显示 build HH:mm）
+│
+├── audio/                   音频与语音合成
+│   ├── VirtualMic.kt        虚拟麦克风注入（VirtuMic loopback）
+│   ├── WordAudio.kt         单词发音：取音频 → 解码 → 重采样 → 缓存
+│   ├── TtsEngine.kt         统一 TTS 出口（8 种 provider）
+│   └── MicProbe.kt          麦克风自检探针
+│
+├── settings/                持久化配置
+│   ├── TaskSettings.kt      三条流程共用设置
+│   ├── DialogueSettings.kt  情景对话专用
+│   └── TtsSettings.kt       TTS + LLM 配置（含旧 key 兼容）
+│
+├── task/                    自动化流程
+│   ├── AutomationTask.kt    流程接口 + 注册表 + 三个实现
+│   ├── WordRunner.kt        单词跟读
+│   ├── DialogueRunner.kt    情景对话
+│   └── ParagraphRunner.kt   段落朗读
+│
+├── service/                 后台组件
+│   ├── AutoAccessibilityService.kt  无障碍服务（只持有 instance）
+│   ├── KeepAliveService.kt          前台保活
+│   ├── OverlayService.kt            悬浮窗
+│   ├── DragHandleView.kt            悬浮窗拖动条
+│   └── RunReceiver.kt               调试广播（RUN/STOP/DUMP/A11Y_PROBE…）
+│
+├── ui/                      界面
+│   ├── MainActivity.kt              主页
+│   ├── DockActivity.kt              顶层页面基类（关切换动画）
+│   ├── DockBar.kt                   底部导航
+│   ├── TaskAdapter.kt               流程卡片适配器
+│   ├── WordSettingsActivity.kt      单词跟读设置
+│   ├── DialogueSettingsActivity.kt  情景对话设置
+│   ├── ParagraphSettingsActivity.kt 段落朗读设置
+│   ├── TtsSettingsActivity.kt       TTS 设置
+│   ├── LlmSettingsActivity.kt       语言模型设置
+│   └── AboutActivity.kt             关于
+│
+└── R 引用的资源在 app/src/main/res/
 
 app/src/main/java/com/indidevs/android/shellom/   vendored 提权库（MIT）
 app/src/main/res/                                 布局、主题、图标
 docs/                                             截图与开发文档
 ```
+
+> 改名前后的对应：`Runner` → `WordRunner`、`Elevation` → `ShellElevation`、
+> `MicInjector` → `VirtualMic`、`Pronouncer` → `WordAudio`、
+> `AppInfo` → `BuildInfo`、`DebugDump` → `A11yTreeDump`、
+> `SettingsActivity` → `WordSettingsActivity`。
+>
+> **logcat tag 保持不变**（`AutoRead.Runner` / `AutoRead.Elevation` / `AutoRead.Mic` …），
+> 文档、adb 命令、现成脚本都依赖它们。
 
 ## 3. 核心原理
 
@@ -50,18 +89,27 @@ docs/                                             截图与开发文档
 Shizuku 已授权
    → ShizukuExecutor 执行 am instrument -w --no-restart
    → ShellIdentityElevator 在应用进程内运行
-   → instrument.uiAutomation.adoptShellPermissionIdentity(
+   → instrumentation.getUiAutomation(FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+   → uiAutomation.adoptShellPermissionIdentity(
         MODIFY_AUDIO_ROUTING, CAPTURE_AUDIO_OUTPUT, WRITE_SECURE_SETTINGS)
    → 部署虚拟麦克风
-   → Elevation.release() 结束 instrumentation
-   → 通过 Shizuku 重新绑定无障碍服务
+   → 身份**常驻**（instrumentation 一直挂着，直到显式 release）
 ```
 
 关键点：
 
 - App 必须 `android:debuggable="true"`，否则 `am instrument` 无法附加
 - `UiAutomation` 依赖无障碍服务真正绑定，否则会报 `UiAutomation is null`（见 FAQ）
-- instrumentation 运行期间无障碍会被解绑，所以部署完麦克风要 `Elevation.release()` 再重绑
+- **`FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES` 是必须的**。无参的
+  `instrumentation.uiAutomation` 等价于 flags=0，而 UiAutomation 默认会**解绑所有
+  无障碍服务**（实测：提权前 Bound services 4 个 → 提权后 `{}`）。带上这个 flag 之后
+  提权与无障碍可以共存，这也是「不再需要 release」的前提。
+- 身份**不要提前 release**。注入轨不是建好就一劳永逸：录音方每次新建 session，
+  audioserver 都要重新校验注入轨的 `addr=` tag 权限。身份一撤就校验失败，而
+  `write()` 仍返回成功 —— 数据被静默丢弃，录进去的是真实环境音
+  （表现为「读着读着就失效」，分数突然掉到十几分）。
+- `ElevationRelease.await()` **不能加超时**。曾经写死 30 秒，到点自动返回、
+  instrumentation 退出、身份失效，正好造成「跑两三个词之后麦克风失效」。
 
 ### 3.2 虚拟麦克风
 
@@ -71,7 +119,7 @@ Shizuku 已授权
 - `AudioMix` 使用 `ROUTE_FLAG_LOOP_BACK` + `MIX_ROLE_INJECTOR`，匹配各 `AudioSource` preset
 - `createManualTrack()` 得到注入 `AudioTrack`，后台线程持续写入；空闲写静音
 
-对外接口：`MicInjector.start(context)` / `playPcm(ShortArray)` / `stop()`。
+对外接口：`VirtualMic.start(context)` / `playPcm(ShortArray)` / `stop()`。
 
 ### 3.3 无障碍自动化
 
@@ -173,7 +221,7 @@ adb logcat -s AutoRead.Runner AutoRead.Dialogue AutoRead.Elevation AutoRead.Mic
 
 ## 6. 代码地图
 
-### 6.1 单词跟读（Runner.kt）
+### 6.1 单词跟读（task/WordRunner.kt）
 
 ```
 loop()
@@ -183,13 +231,13 @@ loop()
  ├─ 已有分数             → 复查 650ms，防串页
  │    ├─ ≥ 阈值 → 翻页
  │    └─ < 阈值 → 重读
- └─ 未读 → Pronouncer.pcm → 长按说话 → waitScore
+└─ 未读 → WordAudio.pcm → 长按说话 → waitScore
       ├─ Advanced      → 学习通已翻页
       ├─ HighScore     → 等 30s 自动翻页
       └─ LowScore      → 重读（最多 3 次）
 ```
 
-### 6.2 情景对话（DialogueRunner.kt）
+### 6.2 情景对话（task/DialogueRunner.kt）
 
 ```
 loop()
@@ -251,7 +299,7 @@ object MyTask : AutomationTask {
 2. 注册：`TaskRegistry.tasks` 加上 `MyTask`
 3. 设置页：需要配置项时新增 `*SettingsActivity`，并在 `MainActivity` 的 `onOpen` 里按 `task.id` 路由
 4. 日志统一用 `LogBus.emit`，悬浮窗会自动显示
-5. 涉及音频时复用 `MicInjector`，涉及读屏时复用 `AutoAccessibilityService`
+5. 涉及音频时复用 `VirtualMic`，涉及定位/手势时复用 `a11y/A11yNodes` + `A11yGestures`
 
 ## 9. 已知限制与机型差异
 
@@ -281,11 +329,35 @@ if (strlen(attr.tags) != 0) {            // 注入轨由 AudioPolicy.createAudio
   （`AudioMixingRule.java`），`AudioPolicyMix::mixMatch` 对 RECORDERS 只认 `addr=` 标签匹配，
   去掉标签会得到 `no policy mix found for usage AUDIO_USAGE_VIRTUAL_SOURCE`。
 
-**修复（已实现）**：`MicInjector.start()` 部署 policy 后不直接建轨，而是在 8 秒内每 200ms
+**修复（已实现）**：`VirtualMic.start()` 部署 policy 后不直接建轨，而是在 8 秒内每 200ms
 重试 `createManualTrack()`，直到 `AudioTrack.state == STATE_INITIALIZED`。
 实测第一次尝试在提权后 20ms 内仍被拒，第二次（+200ms）即成功。
 
 > 若将来身份一直不生效（例如提权失败），8 秒后会报“注入轨创建失败（等待 shell 身份生效超时）”。
+
+### 9.1.2 运行中途麦克风失效（「读着读着变成录现实声音」）
+
+**症状**：跑几个词之后分数突然掉到十几分，或者干脆 12 秒不出分；日志里没有任何报错。
+
+**根因**：注入轨不是建好就一劳永逸。录音方每次新建录音 session，audioserver 都要
+**重新校验注入轨上的 `addr=` tag 权限**。此时如果进程已经不再持有 shell 身份，
+校验会被拒；而 `write()` 依旧返回成功——数据被**静默丢弃**，录音端听到的就是真实
+环境音。这是本项目最难查的一类问题，因为它不抛异常、不返回错误码。
+
+身份为什么会提前消失，历史上踩到过两次：
+
+1. 部署完调用 `Elevation.release()`（为了让无障碍能绑回来）——身份随之消失。
+2. `ElevationRelease.await` 写死 30 秒超时，到点自动返回、instrumentation 退出——
+   表现是「跑了大约两三个词之后失效」。
+
+**修复（已实现）**：
+
+- 用 `getUiAutomation(FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)`，提权与无障碍共存，
+  因此**不需要**再 release；三处 `ShellElevation.release()` 已移除。
+- `ElevationRelease.await()` 改为无限等待，只在显式 `release()`／`invalidate()` 时交还身份。
+- 判活不能只看 `isDeployed`／`track.state`／线程存活——这些在静默丢弃时全都正常。
+  `VirtualMic.isHealthy()` 额外检查**播放头是否在前进**（`playbackHeadPosition`），
+  这是唯一可靠的判据；并在每个词朗读前后各检一次，失效就重新提权部署。
 
 ### 9.1.1 注入轨创建失败（等待 shell 身份生效超时）
 

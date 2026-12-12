@@ -116,27 +116,22 @@ DeepSeek 等不支持 `/audio/speech` 的服务，建议把 TTS 方案选为「�
 ## 技术架构
 
 ```
-app
-├── MainActivity              主界面（运行环境 + 流程列表）
-├── SettingsActivity          单词跟读设置
-├── DialogueSettingsActivity  情景对话设置
-├── ParagraphSettingsActivity 段落朗读设置
-├── OverlayService            悬浮窗（任务切换/开始/停止/日志）
-├── Runner                    单词跟读流程
-├── DialogueRunner            情景对话流程（LLM + TTS）
-├── ParagraphRunner           段落朗读流程（录音 + 上传 + 提交）
-├── AutomationTask/TaskRegistry  流程抽象与注册
-├── MicInjector               虚拟麦克风注入（VirtuMic core）
-├── Elevation                 Shizuku + instrumentation 提权
-├── Pronouncer                有道发音 + MP3 解码
-├── LogBus                    全局日志总线
-└── libs                      vendored shellom（MIT）
+app/src/main/java/com/autoread/
+├── a11y/      无障碍底座：定位（A11yNodes）+ 手势（A11yGestures）+ 会话（A11ySession）
+├── core/      基础设施：LogBus / ShellElevation（提权）/ BuildInfo
+├── audio/     音频：VirtualMic（虚拟麦）/ WordAudio（单词发音）/ TtsEngine
+├── settings/  持久化：TaskSettings / DialogueSettings / TtsSettings
+├── task/      流程：AutomationTask + WordRunner / DialogueRunner / ParagraphRunner
+├── service/   后台：AutoAccessibilityService / OverlayService / KeepAliveService / RunReceiver
+├── ui/        界面：MainActivity / DockBar / *SettingsActivity / AboutActivity
+└── (vendored) com.indidevs.android.shellom —— MIT 提权库
 ```
 
 - 提权：Shizuku 执行 `am instrument` 让本进程 `adoptShellPermissionIdentity`，
   部署虚拟麦后结束 instrumentation，再通过 Shizuku 重新绑定无障碍
 - 虚拟麦：`AudioRecord(REMOTE_SUBMIX)` + `AudioPolicy` loopback 注入
-- 页面读取：无障碍树按「页码节点」锚定当前轮播页，过滤不可见/移出屏幕节点
+- 页面读取：无障碍树按「页码节点」锚定当前轮播页；定位与手势统一走 `a11y/` 底座，
+  详见 [docs/A11Y.md](docs/A11Y.md)
 
 ## 构建
 
