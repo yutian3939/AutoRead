@@ -12,6 +12,7 @@ object TaskSettings {
     private const val KEY_AUTO_SUBMIT = "auto_submit"
     private const val KEY_SKIP_DEMO_WAIT = "skip_demo_wait"
     private const val KEY_WORD_TTS_PROVIDER = "word_tts_provider"
+    private const val KEY_ARROW_CHANNEL = "arrow_click_channel"
     private const val KEY_PARA_TTS_PROVIDER = "para_tts_provider"
     private const val KEY_PARA_TAIL_SECONDS = "para_tail_seconds"
     private const val KEY_PARA_AUTO_UPLOAD = "para_auto_upload"
@@ -63,6 +64,41 @@ object TaskSettings {
 
     fun setWordTtsProvider(context: Context, value: String) {
         prefs(context).edit().putString(KEY_WORD_TTS_PROVIDER, value).apply()
+    }
+
+    // ------------------------------------------------------------ 单词跟读 · 翻页
+
+    /** 翻页箭头**优先**使用的点击方式（见 `WordRunner.ArrowChannel`）。 */
+    enum class ArrowClick(val id: String, val label: String) {
+        /** 自动：无障碍动作优先，无效再手势、shell。 */
+        AUTO("auto", "自动（无障碍动作优先）"),
+
+        /** 无障碍 `ACTION_CLICK` 优先。 */
+        ACTION("action", "无障碍点击优先"),
+
+        /** 真实手势点击优先。Android 17 机型的箭头常只认它。 */
+        GESTURE("gesture", "手势点击优先"),
+
+        /** Shizuku `input tap` 优先。 */
+        SHELL("shell", "shell 点击优先");
+
+        companion object {
+            fun of(id: String?): ArrowClick = entries.firstOrNull { it.id == id } ?: AUTO
+        }
+    }
+
+    /**
+     * 翻页箭头的点击方式。
+     *
+     * 之所以做成设置而不是固定「三通道逐级试」：逐级试在无障碍点击生效的机型上
+     * 一次就中（很快），但在只认触摸的机型上每翻一页都要多试一次、多等两秒多。
+     * 选错只是慢，不会失效 —— 选中的通道仍排在前面，其余通道继续兜底。
+     */
+    fun arrowClick(context: Context): ArrowClick =
+        ArrowClick.of(prefs(context).getString(KEY_ARROW_CHANNEL, ArrowClick.AUTO.id))
+
+    fun setArrowClick(context: Context, value: ArrowClick) {
+        prefs(context).edit().putString(KEY_ARROW_CHANNEL, value.id).apply()
     }
 
 

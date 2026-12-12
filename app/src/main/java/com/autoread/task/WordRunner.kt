@@ -63,6 +63,10 @@ object WordRunner {
     @Volatile
     private var skipDemoWait: Boolean = false
 
+    /** 翻页箭头的优先点击方式（设置项，见 [TaskSettings.ArrowClick]）。 */
+    @Volatile
+    private var arrowPref: TaskSettings.ArrowClick = TaskSettings.ArrowClick.AUTO
+
     private var thread: Thread? = null
 
     /** 供手势的 shell 兜底通道使用（`input tap` 需要 Context）。 */
@@ -92,11 +96,12 @@ object WordRunner {
         this.reviewAfterComplete = TaskSettings.reviewAfterComplete(context)
         this.autoSubmit = TaskSettings.autoSubmit(context)
         this.skipDemoWait = TaskSettings.skipDemoWait(context)
+        this.arrowPref = TaskSettings.arrowClick(context)
         appCtx = context.applicationContext
         session = A11ySession(context.applicationContext, TAG) { running }
         log(
             "设置：最低分 ${threshold.toInt()}，回读=$reviewAfterComplete，" +
-                "自动提交=$autoSubmit，跳过示范等待=$skipDemoWait"
+                "自动提交=$autoSubmit，跳过示范等待=$skipDemoWait，翻页点击=${arrowPref.label}"
         )
         running = true
         thread = Thread({ loop(context.applicationContext) }, "word-runner").apply { start() }
@@ -1082,7 +1087,7 @@ object WordRunner {
 
         // 优先点「下一页」箭头（Next slide），比滑动稳定。
         // 三种通道逐级尝试：无障碍动作 → 真实手势 → shell input。每步都拿页码验证。
-        for (channel in ArrowChannel.entries) {
+        for (channel in arrowChannelOrder()) {
             if (!clickArrow(svc, "Next slide", channel)) continue
             clickedArrow = true
             sleep(1400)
@@ -1130,6 +1135,23 @@ object WordRunner {
 
         /** Shizuku `input tap` 兜底（无障碍手势被系统拒时）。 */
         SHELL("shell");
+    }
+
+    /**
+     * 按设置排出尝试顺序：**选中的通道排第一**，其余按默认顺序兜底。
+     *
+     * 为什么需要：三个通道逐级试在「无障碍点击就生效」的机型上一次就中，
+     * 但在只认真实触摸的机型上（Android 17 的箭头）每翻一页都要先白试一次
+     * 无障碍点击、多等两秒多。把用户实测有效的那条排到前面，既快又不丢兜底。
+     */
+    private fun arrowChannelOrder(): List<ArrowChannel> {
+        val preferred = when (arrowPref) {
+            TaskSettings.ArrowClick.GESTURE -> ArrowChannel.GESTURE
+            TaskSettings.ArrowClick.SHELL -> ArrowChannel.SHELL
+            // AUTO / ACTION 都以无障碍动作为首选（AUTO 就是原来的逐级顺序）
+            else -> ArrowChannel.ACTION
+        }
+        return listOf(preferred) + ArrowChannel.entries.filter { it != preferred }
     }
 
     /**
@@ -1216,11 +1238,11 @@ object WordRunner {
      * 用于不需要页码验证的场合（例如推进到完成页）；需要验证的翻页见 [turnPage]。
      */
     private fun clickNextArrow(svc: AutoAccessibilityService): Boolean =
-        ArrowChannel.entries.any { clickArrow(svc, "Next slide", it) }
+        arrowChannelOrder().any { clickArrow(svc, "Next slide", it) }
 
     /** 上一页箭头，同上。 */
     private fun clickPrevArrow(svc: AutoAccessibilityService): Boolean =
-        ArrowChannel.entries.any { clickArrow(svc, "Previous slide", it) }
+        arrowChannelOrder().any { clickArrow(svc, "Previous slide", it) }
 
     /**
      * 干跑时打印两个轮播箭头的定位细节（只读，不点）。

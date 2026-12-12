@@ -92,6 +92,15 @@ class WordSettingsActivity : AppCompatActivity() {
             updateHint()
         }
 
+        val arrow = findViewById<MaterialAutoCompleteTextView>(R.id.input_arrow_channel)
+        val arrowValues = TaskSettings.ArrowClick.entries
+        arrow.setSimpleItems(arrowValues.map { it.label }.toTypedArray())
+        arrow.setText(TaskSettings.arrowClick(this).label, false)
+        arrow.setOnItemClickListener { _, _, position, _ ->
+            TaskSettings.setArrowClick(this, arrowValues[position])
+            updateHint()
+        }
+
         updateHint()
     }
 
@@ -100,7 +109,8 @@ class WordSettingsActivity : AppCompatActivity() {
             "当前设置：≥${TaskSettings.minScore(this).toInt()} 分视为通过；" +
                 (if (TaskSettings.reviewAfterComplete(this)) "完成后继续往后读" else "完成后停止") +
                 (if (TaskSettings.autoSubmit(this)) "；完成后自动提交" else "；不自动提交") +
-                (if (TaskSettings.skipDemoWait(this)) "；不等示范读音" else "；等示范读音播完")
+                (if (TaskSettings.skipDemoWait(this)) "；不等示范读音" else "；等示范读音播完") +
+                "；翻页用${TaskSettings.arrowClick(this).label}"
     }
 
     companion object {
