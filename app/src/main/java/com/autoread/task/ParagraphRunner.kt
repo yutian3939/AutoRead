@@ -139,7 +139,7 @@ object ParagraphRunner {
         log("TTS 就绪：${pcm.size} 采样（约 ${audioMs / 1000} 秒）")
 
         // 先准备好虚拟麦，再操作页面（提权会打断界面）
-        if (!WordRunner.ensureEngine(ctx)) {
+        if (!WordRunner.ensureEngine(ctx, force = true)) {
             finish()
             return
         }

@@ -58,6 +58,15 @@ object DialogueRunner {
 
     fun start(context: Context, dryRun: Boolean = false) {
         if (running) return
+        // 上一轮的线程可能还卡在长按手势里（最长 20 秒以上）。必须等它真的退出：
+        // 否则它的 finish() 会把本轮刚置上的 running 又打回 false，
+        // 新任务刚开始就被「结束」——这正是「连续做第二个练习走不完整」的直接原因。
+        thread?.let { old ->
+            if (old.isAlive) {
+                old.interrupt()
+                old.join(5_000)
+            }
+        }
         appCtx = context.applicationContext
         session = A11ySession(context.applicationContext, TAG) { running }
         running = true
@@ -115,7 +124,7 @@ object DialogueRunner {
                 finish()
                 return
             }
-            if (!ensureEngine(ctx)) {
+            if (!ensureEngine(ctx, force = true)) {
                 finish()
                 return
             }
@@ -381,7 +390,20 @@ object DialogueRunner {
 
     // ------------------------------------------------------------ engine
 
-    private fun ensureEngine(ctx: Context): Boolean {
+    /**
+     * 确保虚拟麦就绪。
+     *
+     * @param force true 时**不复用**上一轮部署的轨道，先销毁再重建。
+     *   实测同一个进程里连续做第二个练习时，旧轨判活正常（播放头在推进）但录音端
+     *   已经被上一轮的会话带走，表现为录到真实麦克风、或开头缺一截；杀进程重进
+     *   （等于重新 deploy）就正常，所以这里按「每个任务都重新部署」处理。
+     */
+    private fun ensureEngine(ctx: Context, force: Boolean = false): Boolean {
+        if (force && VirtualMic.isDeployed) {
+            log("重建虚拟麦克风（不复用上一轮的轨道）")
+            VirtualMic.stop()
+            sleep(300)
+        }
         // 麦克风已经部署过：写 PCM 不需要 shell 身份，不必再跑 instrumentation。
         // 反复提权会解绑无障碍服务，而 MIUI/HyperOS 上重绑经常不生效（表现为"无障碍服务未连接"）。
         // 用 isHealthy() 而不是 isDeployed：轨道可能已经失效但标志还在，见 VirtualMic 的注释。

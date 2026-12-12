@@ -86,10 +86,23 @@ object A11yGestures {
                 if (!accepted) {
                     // 上一个手势还没结束：等一下再发，不要把它当成功
                     lastError = "dispatchGesture 被拒绝（上一个手势未完成）"
-                    Thread.sleep(DISPATCH_RETRY_MS)
+                    try {
+                        Thread.sleep(DISPATCH_RETRY_MS)
+                    } catch (_: InterruptedException) {
+                        lastError = "分发重试被停止打断"
+                        return false
+                    }
                     continue
                 }
-                val finished = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+                // 流程被 stop() 打断时这里会抛 InterruptedException：
+                // 按「手势被取消」处理并正常返回，不要让它把整条流程线程打穿。
+                // 不重新置位中断标记，否则后续等待会立刻返回、退化成忙等。
+                val finished = try {
+                    latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    lastError = "等待手势完成时被停止打断"
+                    return false
+                }
                 if (!finished) {
                     lastError = "手势回调超时（${timeoutMs}ms）"
                     log(lastError!!)

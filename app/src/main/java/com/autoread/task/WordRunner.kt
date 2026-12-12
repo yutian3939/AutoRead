@@ -75,6 +75,13 @@ object WordRunner {
 
     fun start(context: Context, dryRun: Boolean, maxWords: Int = 0) {
         if (running) return
+        // 同 DialogueRunner：上一轮线程没退干净时，它的 finish() 会把本轮 running 打回 false
+        thread?.let { old ->
+            if (old.isAlive) {
+                old.interrupt()
+                old.join(5_000)
+            }
+        }
         this.dryRun = dryRun
         this.maxWords = maxWords
         this.threshold = TaskSettings.minScore(context)
@@ -142,7 +149,7 @@ object WordRunner {
         var ttsFailCount = 0
 
         if (!dryRun) {
-            if (!ensureEngine(ctx)) return
+            if (!ensureEngine(ctx, force = true)) return
         }
 
         while (running) {
@@ -331,7 +338,20 @@ object WordRunner {
         return false
     }
 
-    fun ensureEngine(ctx: Context): Boolean {
+    /**
+     * 确保虚拟麦就绪。
+     *
+     * @param force true 时**不复用**上一轮部署的轨道，先销毁再重建。
+     *   实测同一个进程里连续跑第二个任务时，旧轨虽然判活正常（播放头在推进），
+     *   但录音端已经被上一轮的会话带走，表现为录到真实麦克风或开头缺一截；
+     *   杀进程重进（等于重新 deploy）就正常，所以每个任务开始都按重建处理。
+     */
+    fun ensureEngine(ctx: Context, force: Boolean = false): Boolean {
+        if (force && VirtualMic.isDeployed) {
+            log("重建虚拟麦克风（不复用上一轮的轨道）")
+            VirtualMic.stop()
+            sleep(300)
+        }
         // 麦克风已经部署过：写 PCM 不需要 shell 身份，不必再跑 instrumentation。
         // 反复提权会解绑无障碍服务，而 MIUI/HyperOS 上重绑经常不生效（表现为“无障碍服务未连接”）。
         // 用 isHealthy() 而不是 isDeployed：后者只是"曾经部署成功过"的标记，
