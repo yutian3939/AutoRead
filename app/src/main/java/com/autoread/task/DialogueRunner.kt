@@ -7,6 +7,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.autoread.a11y.A11yGestures
 import com.autoread.a11y.A11yNodes
 import com.autoread.a11y.A11ySession
+import com.autoread.audio.MicEngine
 import com.autoread.audio.TtsEngine
 import com.autoread.audio.VirtualMic
 import com.autoread.core.LogBus
@@ -124,7 +125,7 @@ object DialogueRunner {
                 finish()
                 return
             }
-            if (!ensureEngine(ctx, force = true)) {
+            if (!MicEngine.ensure(ctx, force = true, log = ::log)) {
                 finish()
                 return
             }
@@ -250,7 +251,8 @@ object DialogueRunner {
             val holdMs = (audioMs + INJECT_DELAY_MS + 800L).coerceIn(2500L, 45000L)
 
             // 每轮都确认麦还活着：这一轮录不到声音的话，后面全是白跑
-            if (!ensureMicBeforeSpeak(ctx)) break
+            logMicStatus()
+            if (!MicEngine.ensureBeforeSpeak(ctx, ::log)) break
             log("音频 ${audioMs}ms，长按说话 ${holdMs}ms @($x,$y)；滚动到底=$scrolled，说话前可见 ${before.size} 条")
             // 录音真正开始有一段初始化延迟（实测约 1.5~2 秒）。先播的话开头会被吞掉：
             // 一次 21 秒的合成音频，页面只转写出后半句「All ecolab near a nature reserve」。
@@ -365,106 +367,15 @@ object DialogueRunner {
         log("情景对话结束")
     }
 
-    /**
-     * 说话前确认虚拟麦还活着，不活着就地重建。
-     *
-     * 情景对话每轮都会让学习通打开、关闭一次录音会话，系统的音频策略跟着变，
-     * loopback 轨道会失效 —— 而此时 `write()` 仍然返回成功，页面录到的是静音。
-     * 单词跟读早就有这个逐词自愈（`ensureEngineBeforeSpeak`），这里之前只在启动时
-     * 检查过一次，所以跑几轮之后就不出声了。
-     */
-    private fun ensureMicBeforeSpeak(ctx: Context): Boolean {
-        // 每轮留一行证据：掉麦时靠它定位是「轨道断了」还是「身份没了」
-        log("麦克风：${VirtualMic.status()}，提权=${ShellElevation.isElevated}")
-        if (VirtualMic.isHealthy()) return true
-        log("虚拟麦克风已失效，重新部署…")
-        if (VirtualMic.isDeployed) VirtualMic.stop()
-        val ok = ensureEngine(ctx)
-        if (ok) {
-            log("虚拟麦克风已恢复：${VirtualMic.status()}")
-        } else {
-            log("虚拟麦克风恢复失败，停止：继续跑只会录到静音")
-        }
-        return ok
-    }
-
     // ------------------------------------------------------------ engine
 
     /**
-     * 确保虚拟麦就绪。
+     * 每轮留一行证据：掉麦时靠它区分是「轨道断了」还是「身份没了」。
      *
-     * @param force true 时**不复用**上一轮部署的轨道，先销毁再重建。
-     *   实测同一个进程里连续做第二个练习时，旧轨判活正常（播放头在推进）但录音端
-     *   已经被上一轮的会话带走，表现为录到真实麦克风、或开头缺一截；杀进程重进
-     *   （等于重新 deploy）就正常，所以这里按「每个任务都重新部署」处理。
+     * 装配本身走 [MicEngine]（三个 Runner 共用一份实现）。
      */
-    private fun ensureEngine(ctx: Context, force: Boolean = false): Boolean {
-        if (force && VirtualMic.isDeployed) {
-            log("重建虚拟麦克风（不复用上一轮的轨道）")
-            VirtualMic.stop()
-            sleep(300)
-        }
-        // 麦克风已经部署过：写 PCM 不需要 shell 身份，不必再跑 instrumentation。
-        // 反复提权会解绑无障碍服务，而 MIUI/HyperOS 上重绑经常不生效（表现为"无障碍服务未连接"）。
-        // 用 isHealthy() 而不是 isDeployed：轨道可能已经失效但标志还在，见 VirtualMic 的注释。
-        if (VirtualMic.isHealthy()) {
-            log("虚拟麦克风已在运行，跳过提权")
-            return true
-        }
-        if (VirtualMic.isDeployed) {
-            log("虚拟麦克风状态异常（轨道已失效），重新部署")
-            VirtualMic.stop()
-        }
-        var engineReady = false
-        for (attempt in 0 until 2) {
-            if (!ShellElevation.isElevated) {
-                // 上一次运行的 instrumentation 可能还挂着，会让本次 adopt 静默失败：
-                // 先作废旧身份再提权，保证每次都是干净的 adoption。
-                ShellElevation.invalidate()
-                sleep(400)
-                log(if (attempt == 0) "Shizuku 提权…" else "重新提权…")
-                val ok = kotlinx.coroutines.runBlocking {
-                    ShellElevation.elevate(
-                        ctx,
-                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
-                    )
-                }
-                if (!ok) {
-                    log("提权失败，请检查 Shizuku")
-                    return false
-                }
-            }
-            if (VirtualMic.isHealthy()) {
-                engineReady = true
-                break
-            }
-            val r = VirtualMic.start(ctx)
-            if (r.isSuccess) {
-                // 不再 release()：身份要一直持有，否则录音 session 重建时会因缺少
-                // MODIFY_AUDIO_ROUTING 而静默失效（采到真实环境音）。
-                sleep(600)
-                engineReady = true
-                break
-            }
-            log("虚拟麦启动失败：${r.exceptionOrNull()?.message}")
-            // isElevated 可能是过期的（instrumentation 已结束）：作废后重新提权再试一次
-            ShellElevation.invalidate()
-            // 等上一次 instrumentation 完全退出，再重新提权
-            sleep(1500)
-        }
-        if (!engineReady) {
-            log("虚拟麦启动失败：提权未生效，请把 AutoRead 从最近任务划掉后重试")
-            return false
-        }
-        if (AutoAccessibilityService.instance == null) {
-            A11ySession.ensureAccessibility(ctx)
-            var waited = 0
-            while (waited < 6000 && AutoAccessibilityService.instance == null && running) {
-                sleep(400)
-                waited += 400
-            }
-        }
-        return AutoAccessibilityService.instance != null
+    private fun logMicStatus() {
+        log("麦克风：${VirtualMic.status()}，提权=${ShellElevation.isElevated}")
     }
 
     /** 等无障碍连上（5 秒）。重绑逻辑已收进 [A11ySession.ensureAccessibility]。 */

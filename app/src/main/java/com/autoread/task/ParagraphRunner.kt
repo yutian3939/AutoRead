@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import com.autoread.a11y.A11ySession
+import com.autoread.audio.MicEngine
 import com.autoread.audio.TtsEngine
 import com.autoread.audio.VirtualMic
 import com.autoread.core.LogBus
@@ -139,7 +140,7 @@ object ParagraphRunner {
         log("TTS 就绪：${pcm.size} 采样（约 ${audioMs / 1000} 秒）")
 
         // 先准备好虚拟麦，再操作页面（提权会打断界面）
-        if (!WordRunner.ensureEngine(ctx, force = true)) {
+        if (!MicEngine.ensure(ctx, force = true, log = ::log)) {
             finish()
             return
         }

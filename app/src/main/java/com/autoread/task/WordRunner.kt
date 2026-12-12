@@ -7,10 +7,10 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.autoread.a11y.A11yGestures
 import com.autoread.a11y.A11yNodes
 import com.autoread.a11y.A11ySession
+import com.autoread.audio.MicEngine
 import com.autoread.audio.VirtualMic
 import com.autoread.audio.WordAudio
 import com.autoread.core.LogBus
-import com.autoread.core.ShellElevation
 import com.autoread.service.AutoAccessibilityService
 import com.autoread.service.KeepAliveService
 import com.autoread.settings.TaskSettings
@@ -149,7 +149,7 @@ object WordRunner {
         var ttsFailCount = 0
 
         if (!dryRun) {
-            if (!ensureEngine(ctx, force = true)) return
+            if (!MicEngine.ensure(ctx, force = true, log = ::log)) return
         }
 
         while (running) {
@@ -252,7 +252,7 @@ object WordRunner {
             // 这时候如果径直长按说话，录进去的就是现实世界的环境音 —— 分数突然
             // 掉到 10 分上下、或者干脆不出分，而且听起来像"读到一半就坏了"。
             // 必须在按下之前修好，而不是等读失败再补救。
-            if (!ensureEngineBeforeSpeak(ctx)) {
+            if (!MicEngine.ensureBeforeSpeak(ctx, ::log)) {
                 log("朗读前虚拟麦不可用，停止本轮")
                 running = false
                 break
@@ -338,93 +338,8 @@ object WordRunner {
         return false
     }
 
-    /**
-     * 确保虚拟麦就绪。
-     *
-     * @param force true 时**不复用**上一轮部署的轨道，先销毁再重建。
-     *   实测同一个进程里连续跑第二个任务时，旧轨虽然判活正常（播放头在推进），
-     *   但录音端已经被上一轮的会话带走，表现为录到真实麦克风或开头缺一截；
-     *   杀进程重进（等于重新 deploy）就正常，所以每个任务开始都按重建处理。
-     */
-    fun ensureEngine(ctx: Context, force: Boolean = false): Boolean {
-        if (force && VirtualMic.isDeployed) {
-            log("重建虚拟麦克风（不复用上一轮的轨道）")
-            VirtualMic.stop()
-            sleep(300)
-        }
-        // 麦克风已经部署过：写 PCM 不需要 shell 身份，不必再跑 instrumentation。
-        // 反复提权会解绑无障碍服务，而 MIUI/HyperOS 上重绑经常不生效（表现为“无障碍服务未连接”）。
-        // 用 isHealthy() 而不是 isDeployed：后者只是"曾经部署成功过"的标记，
-        // 身份失效后轨道已死但标记仍在，会让我们跳过提权、一路读到静音（分数恒 10 分上下）。
-        if (VirtualMic.isHealthy()) {
-            log("虚拟麦克风已在运行，跳过提权")
-            return true
-        }
-        if (VirtualMic.isDeployed) {
-            log("虚拟麦克风状态异常（轨道已失效），重新部署")
-            VirtualMic.stop()
-        }
-        repeat(2) { attempt ->
-            if (!ShellElevation.isElevated) {
-                // 上一次运行的 instrumentation 可能还挂着，会让本次 adopt 静默失败：
-                // 先作废旧身份再提权，保证每次都是干净的 adoption。
-                ShellElevation.invalidate()
-                sleep(400)
-                log(if (attempt == 0) "未提权，尝试 Shizuku 提权…" else "重新提权…")
-                val ok = kotlinx.coroutines.runBlocking {
-                    ShellElevation.elevate(
-                        ctx,
-                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
-                    )
-                }
-                if (!ok) {
-                    log("提权失败（检查 Shizuku），停止")
-                    return false
-                }
-            }
-            if (VirtualMic.isHealthy()) return true
-            val r = VirtualMic.start(ctx)
-            if (r.isSuccess) {
-                // 这里**不再 release()**。
-                //
-                // 原来 release 是为了结束 instrumentation、让无障碍能重新绑定。
-                // 但代价是 shell 身份一同消失，之后学习通每次新建录音 session 都要
-                // 复查注入轨权限 → 被拒 → write 静默失败 → 录进真实环境音
-                // （"读着读着就失效"）。
-                //
-                // 现在 UiAutomation 用 FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES 获取，
-                // 提权与无障碍可以共存，身份必须一直持有。
-                return true
-            }
-            log("虚拟麦启动失败: ${r.exceptionOrNull()?.message}")
-            // isElevated 可能是过期的（instrumentation 已结束）：作废后重新提权再试一次
-            ShellElevation.invalidate()
-            // 等上一次 instrumentation 完全退出，再重新提权
-            sleep(1500)
-        }
-        log("虚拟麦启动失败：提权未生效，请把 AutoRead 从最近任务划掉后重试")
-        return false
-    }
-
-    /**
-     * 朗读前的轻量健康检查：只在轨道真的失效时重新部署。
-     *
-     * 与 [ensureEngine] 的区别是**每次都查**，所以不能有重提权的常态开销 ——
-     * 健康时直接返回，一次 `isHealthy()` 判断而已。只有发现失效才走完整的
-     * 「作废旧身份 → 重新提权 → 部署 → 释放」链路。
-     *
-     * 为什么要在这里查而不是等读失败再补救：麦克风失效后长按说话录进去的是
-     * 现实环境音，学习通会正常出分（只是分数很低），流程看不出异常，白白浪费
-     * 一次朗读机会，用户看到的就是"读着读着就坏了"。
-     */
-    private fun ensureEngineBeforeSpeak(ctx: Context): Boolean {
-        if (VirtualMic.isHealthy()) return true
-        log("虚拟麦克风已失效（${VirtualMic.status()}），重新部署…")
-        if (VirtualMic.isDeployed) VirtualMic.stop()
-        val ok = ensureEngine(ctx)
-        if (ok) log("虚拟麦克风已恢复：${VirtualMic.status()}")
-        return ok
-    }
+    // 虚拟麦的装配（提权 → 部署 → 判活重试）已收进 [MicEngine]：
+    // 三个 Runner 原来各有一份，还出现过「段落朗读反向调用 WordRunner」的分层倒挂。
 
     // ---------------------------------------------------------------- read
 
@@ -475,10 +390,10 @@ object WordRunner {
             val beforeSig = cur.texts.joinToString("|")
             log("第 ${i + 1} 次尝试 ${cur.word}：长按 ${holdMs}ms @($bx,$by)")
 
-            // 按下前的最后一道检查。ensureEngineBeforeSpeak 只在每个词开头查一次，
+            // 按下前的最后一道检查。ensureBeforeSpeak 只在每个词开头查一次，
             // 而重读最多 3 次、中间隔着十几秒，麦克风有可能在这段时间里失效。
             // 一旦失效还照常长按，录进去的是真实环境音 —— 分数只有十几分，日志却看不出异常。
-            if (!VirtualMic.isHealthy() && !ensureEngineBeforeSpeak(ctx)) {
+            if (!VirtualMic.isHealthy() && !MicEngine.ensureBeforeSpeak(ctx, ::log)) {
                 log("长按前麦克风不可用，本轮跳过该词")
                 return false
             }
@@ -493,7 +408,7 @@ object WordRunner {
             if (!VirtualMic.isHealthy()) {
                 log("⚠ 长按期间虚拟麦克风失效，本次录音是真实环境音，结果不可信，重读")
                 VirtualMic.stop()
-                ensureEngineBeforeSpeak(ctx)
+                MicEngine.ensureBeforeSpeak(ctx, ::log)
                 return@repeat
             }
 
