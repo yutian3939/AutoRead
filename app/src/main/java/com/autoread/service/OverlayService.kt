@@ -31,6 +31,8 @@ import androidx.core.content.ContextCompat
 import com.autoread.core.LogBus
 import com.autoread.task.AutomationTask
 import com.autoread.task.TaskRegistry
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 /**
  * 悬浮窗：开始/停止 + 可滚动的日志。
  * 顶部整条为拖动区；需要 SYSTEM_ALERT_WINDOW 权限。
@@ -77,6 +79,7 @@ class OverlayService : Service() {
         selectedTaskId = getSharedPreferences("autoread_overlay", MODE_PRIVATE)
             .getString("task_id", "") ?: ""
         buildOverlay()
+        live = this
         LogBus.addListener(logListener)
         // 主页切换任务后要同步悬浮窗上的任务名
         registerReceiver(
@@ -105,6 +108,7 @@ class OverlayService : Service() {
         LogBus.removeListener(logListener)
         root?.let { runCatching { windowManager.removeView(it) } }
         root = null
+        if (live === this) live = null
         super.onDestroy()
     }
 
@@ -485,6 +489,58 @@ class OverlayService : Service() {
         setStatus(false)
     }
 
+    /**
+     * 把展开态面板挪开，别盖住 (x,y)。
+     *
+     * 为什么必须挪：手势与 `shell input` 都按屏幕坐标投递，最上层窗口先收到 ——
+     * 落点在本应用面板上就被面板吃掉，学习通那边永远收不到点击，而且没有任何报错。
+     * 实测「确认提交」的按钮正好被展开的面板盖住：自动化点不中，用户手点还会误触
+     * 面板上的「停止」。
+     *
+     * 先尝试整体上移/下移一个面板高度（日志仍然看得见），挪不开才收起成小球。
+     *
+     * @return "moved" / "collapsed" / "none"（没挡着）。
+     */
+    fun moveAwayFrom(x: Int, y: Int): String {
+        val latch = CountDownLatch(1)
+        var result = "none"
+        main.post {
+            result = runCatching { doMoveAway(x, y) }.getOrDefault("none")
+            latch.countDown()
+        }
+        // 自动化线程在等，最多 1.5 秒；超时就当没挪，调用方会自己判失效
+        runCatching { latch.await(1500, TimeUnit.MILLISECONDS) }
+        return result
+    }
+
+    /** 主线程执行；返回 "moved" / "collapsed" / "none"。 */
+    private fun doMoveAway(x: Int, y: Int): String {
+        if (!this::panel.isInitialized || !this::params.isInitialized) return "none"
+        val h = if (panel.height > 0) panel.height else dp(240f)
+        val w = if (panel.width > 0) panel.width else panelWidth
+        fun covers(top: Int): Boolean =
+            x >= params.x && x <= params.x + w && y >= top && y <= top + h
+
+        if (!covers(params.y)) return "none"
+        if (collapsed) return "none"   // 收起态只是一颗小球，挡不住按钮，不必动
+
+        val margin = dp(12f)
+        val limit = (screenH() - h).coerceAtLeast(0)
+        val candidates = listOf(params.y - h - margin, params.y + h + margin, 0, limit)
+        for (raw in candidates) {
+            val top = raw.coerceIn(0, limit)
+            if (!covers(top)) {
+                params.y = top
+                panelY = top
+                runCatching { windowManager.updateViewLayout(panel, params) }
+                return "moved"
+            }
+        }
+        // 面板比屏幕还高（或目标正好在中间）：只能收起
+        setCollapsed(true)
+        return "collapsed"
+    }
+
     private fun selectedTask(): AutomationTask =
         TaskRegistry.tasks.firstOrNull { it.id == selectedTaskId } ?: TaskRegistry.tasks[0]
 
@@ -520,5 +576,13 @@ class OverlayService : Service() {
     /** 滚到最新一行（底部）。 */
     private fun scrollLogToBottom() {
         logScroll?.post { logScroll?.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    companion object {
+        @Volatile
+        private var live: OverlayService? = null
+
+        /** 供自动化调用：点坐标前把面板挪开。返回 "moved" / "collapsed" / "none"。 */
+        fun stepAside(x: Int, y: Int): String = live?.moveAwayFrom(x, y) ?: "none"
     }
 }

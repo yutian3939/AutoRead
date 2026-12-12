@@ -229,7 +229,7 @@ object A11yGestures {
     ): Boolean {
         repeat(attempts.coerceAtLeast(1)) { i ->
             if (longPress(svc, x, y, durationMs)) {
-                if (settleMs > 0) Thread.sleep(settleMs)
+                pause(settleMs)
                 if (verify == null || verify()) return true
                 lastError = "长按已派发，但第 ${i + 1} 次未通过验证"
             }
@@ -375,13 +375,7 @@ object A11yGestures {
     fun freePoint(svc: AutoAccessibilityService): Pair<Float, Float> {
         val w = A11yNodes.screenWidth(svc)
         val h = A11yNodes.screenHeight(svc)
-        val ownWindows = runCatching { svc.windows }.getOrElse { emptyList() }
-            .mapNotNull { win ->
-                val pkg = A11yNodes.pkgOf(win)
-                if (pkg == svc.packageName) {
-                    Rect().also { win.getBoundsInScreen(it) }
-                } else null
-            }
+        val ownWindows = ownWindowBounds(svc)
         for (fy in floatArrayOf(0.72f, 0.80f, 0.30f, 0.20f)) {
             for (fx in floatArrayOf(0.5f, 0.25f, 0.75f)) {
                 val x = w * fx
@@ -391,6 +385,28 @@ object A11yGestures {
         }
         return w * 0.5f to h * 0.72f
     }
+
+    /** 本应用自己的窗口（悬浮窗）的屏幕范围。 */
+    private fun ownWindowBounds(svc: AutoAccessibilityService): List<Rect> =
+        runCatching { svc.windows }.getOrElse { emptyList() }
+            .mapNotNull { win ->
+                if (A11yNodes.pkgOf(win) == svc.packageName) {
+                    Rect().also { win.getBoundsInScreen(it) }
+                } else null
+            }
+
+    /**
+     * 这个坐标是不是被本应用自己的悬浮窗盖着。
+     *
+     * 盖着的后果是点击**静默失效**：手势和 `shell input` 都按屏幕坐标投递，最上层窗口
+     * 先收到，落点在自己面板上就由面板吃掉 —— 目标按钮永远点不到，而且没有任何报错。
+     * 实测「确认提交」的按钮正好被展开的面板盖住：自动化点不中，用户手点也会误触
+     * 面板上的「停止」。
+     *
+     * 调用方发现 true 时应当先把悬浮窗挪开（见 `OverlayService.moveAwayFrom`）。
+     */
+    fun ownWindowCovers(svc: AutoAccessibilityService, x: Int, y: Int): Boolean =
+        ownWindowBounds(svc).any { it.contains(x, y) }
 
     // ------------------------------------------------------------ shell 兜底
 
@@ -466,7 +482,7 @@ object A11yGestures {
                     cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 }.getOrDefault(false)
                 if (ok) {
-                    if (settleMs > 0) Thread.sleep(settleMs)
+                    pause(settleMs)
                     if (verify == null || verify()) return true
                 }
             }
@@ -478,7 +494,7 @@ object A11yGestures {
         val center = A11yNodes.visibleCenter(node, svc)
         if (center != null) {
             if (tap(svc, center.x, center.y)) {
-                if (settleMs > 0) Thread.sleep(settleMs)
+                pause(settleMs)
                 if (verify == null || verify()) return true
             }
         }
@@ -487,7 +503,7 @@ object A11yGestures {
         val rect = A11yNodes.visibleBounds(node, svc)
         if (context != null && rect.width() > 0 && rect.height() > 0) {
             if (shellTap(context, rect.centerX(), rect.centerY())) {
-                if (settleMs > 0) Thread.sleep(settleMs)
+                pause(settleMs)
                 if (verify == null || verify()) return true
             }
         }
@@ -539,12 +555,24 @@ object A11yGestures {
         for (x in candidates) {
             repeat(attemptsPerPoint) {
                 if (tap(svc, x, cy, 250)) {
-                    Thread.sleep(1200)
+                    pause(1200)
                     if (verify == null || verify()) return true
                 }
             }
         }
         return false
+    }
+
+    /**
+     * 动作之间的等待。
+     *
+     * 不能用裸 `Thread.sleep`：`stop()` 是靠 `interrupt()` 停流程的，裸 sleep 抛出的
+     * `InterruptedException` 会一路打穿业务线程，最后被业务层的 `catch (Throwable)`
+     * 记成「运行异常：null」—— 明明是用户点了停止，看起来却像崩溃。
+     */
+    private fun pause(ms: Long) {
+        if (ms <= 0) return
+        runCatching { Thread.sleep(ms) }
     }
 
     // ------------------------------------------------------------ 内部

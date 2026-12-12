@@ -14,6 +14,7 @@ import com.autoread.audio.VirtualMic
 import com.autoread.core.LogBus
 import com.autoread.service.AutoAccessibilityService
 import com.autoread.service.KeepAliveService
+import com.autoread.service.OverlayService
 import com.autoread.settings.TaskSettings
 
 /**
@@ -123,8 +124,11 @@ object ParagraphRunner {
     private fun loop(ctx: Context, dryRun: Boolean) {
         try {
             loopInner(ctx, dryRun)
+        } catch (_: InterruptedException) {
+            // stop() 用 interrupt 停流程，这不是崩溃
+            log("已中断（停止）")
         } catch (t: Throwable) {
-            log("运行异常：${t.message}")
+            log("运行异常：${t.javaClass.simpleName}${t.message?.let { "：$it" }.orEmpty()}")
         } finally {
             running = false
         }
@@ -329,6 +333,9 @@ object ParagraphRunner {
         var injected = false
         var uploaded = false
         var uploadedAt = 0L
+        // 页面本来就有录音（走过「重新录制」）时，上传后会弹「确认替换」，才值得等；
+        // 首次录制不弹，干等 12 秒纯属浪费（用户实测就是这里空转了 12.5 秒）。
+        var expectReplace = false
         var dumpedPaused = false
         var stuckIdle = 0
         val deadline = System.currentTimeMillis() + FLOW_TIMEOUT_MS
@@ -364,10 +371,9 @@ object ParagraphRunner {
 
                 Step.RESULT -> {
                     if (uploaded) {
-                        // 上传后还会弹「确认替换」，等它出现并点掉再算完成；
-                        // 没弹（首次录制就是这种情况）则直接进入提交
+                        // 「确认替换」只在替换已有录音时出现。等它一下，别的时候直接提交。
                         val waited = System.currentTimeMillis() - uploadedAt
-                        if (uploadedAt > 0 && waited < 12_000) {
+                        if (expectReplace && uploadedAt > 0 && waited < 6_000) {
                             sleep(1000)
                         } else {
                             log("上传完成")
@@ -376,6 +382,7 @@ object ParagraphRunner {
                         }
                     } else {
                         log("页面已有录音，点「重新录制」")
+                        expectReplace = true
                         findText(cur, RERECORD)?.let { tapNode(cur, it) }
                         sleep(1800)
                     }
@@ -502,9 +509,29 @@ object ParagraphRunner {
         pkg
     )
 
-    /** 配置弹窗可能在任何窗口里（包名不一定是学习通）。 */
-    private fun findTextAllWindows(svc: AutoAccessibilityService, text: String): AccessibilityNodeInfo? =
-        findText(svc, text, A11yNodes.Scope.ALL, null)
+    /**
+     * 在所有**别家**窗口里找文案：确认弹窗可能是独立窗口，包名不一定是学习通。
+     *
+     * 必须排除本应用自己的窗口。悬浮窗的日志就在 a11y 树里，日志里又印着
+     * 「自动确认替换=true」「点确认弹窗的「提交」」这类字眼 —— 一起搜进来会让
+     * [detect] 把自己日志里的字样当成页面弹窗（实测：干跑报告写进日志后，下一轮
+     * 直接判成「替换确认弹窗」）。同理 [hasCancelDialog] 会把日志里的「取消」
+     * 当成弹窗还在，从而反复重试提交。
+     */
+    private fun findTextAllWindows(svc: AutoAccessibilityService, text: String): AccessibilityNodeInfo? {
+        val query = A11yNodes.NodeQuery(
+            text = text,
+            textMode = A11yNodes.MatchMode.CONTAINS,
+            screen = A11yNodes.ScreenFilter.NONE
+        )
+        val own = appCtx?.packageName
+        for (root in A11yNodes.roots(svc, A11yNodes.Scope.ALL, null)) {
+            val pkg = runCatching { root.packageName?.toString() }.getOrNull()
+            if (own != null && pkg == own) continue
+            A11yNodes.findIn(root, svc, query)?.let { return it }
+        }
+        return null
+    }
 
     /** 页面上的麦克风控件：WebView 里是 `android.widget.Image` + `text=record`。 */
     private fun findMicControl(svc: AutoAccessibilityService): AccessibilityNodeInfo? =
@@ -551,7 +578,26 @@ object ParagraphRunner {
         svc: AutoAccessibilityService,
         node: AccessibilityNodeInfo,
         verify: (() -> Boolean)? = null
-    ): Boolean = A11yGestures.click(appCtx, svc, node, levels = 6, verify = verify)
+    ): Boolean {
+        stepAsideIfCovered(svc, node)
+        return A11yGestures.click(appCtx, svc, node, levels = 6, verify = verify)
+    }
+
+    /**
+     * 目标被本应用悬浮窗盖住时，先把面板挪开。
+     *
+     * 坐标点击（手势 / `shell input`）按屏幕坐标投递，最上层窗口先收：落在自己面板上
+     * 就被面板吃掉，学习通完全收不到 —— 点击「成功」但页面毫无反应，也没有报错。
+     * 实测「确认提交」的按钮正好被展开的面板盖住，用户自己点还会误触面板上的「停止」。
+     */
+    private fun stepAsideIfCovered(svc: AutoAccessibilityService, node: AccessibilityNodeInfo) {
+        val center = A11yNodes.visibleCenter(node, svc) ?: return
+        if (!A11yGestures.ownWindowCovers(svc, center.x, center.y)) return
+        val result = OverlayService.stepAside(center.x, center.y)
+        log("目标 (${center.x},${center.y}) 被悬浮窗盖住，已${if (result == "collapsed") "收起悬浮窗" else "挪开悬浮窗"}($result)")
+        // 等窗口尺寸真正生效，否则手势还是落在旧位置上
+        sleep(400)
+    }
 
     /** shell 兜底点击：拿不到 Context（流程已收尾）时直接放弃，不抛异常。 */
     private fun shellTap(x: Int, y: Int): Boolean {
@@ -564,6 +610,7 @@ object ParagraphRunner {
      * 所以这里**手势优先**，最后才退回无障碍动作。
      */
     private fun tapPageSubmit(svc: AutoAccessibilityService, node: AccessibilityNodeInfo) {
+        stepAsideIfCovered(svc, node)
         val r = A11yNodes.visibleBounds(node, svc)
         if (r.width() <= 0 || r.height() <= 0) {
             log("「提交」控件 bounds 无效")
@@ -592,6 +639,7 @@ object ParagraphRunner {
      * 所以每点一次都验证弹窗是否真的消失；中心不行就在按钮内部上下微调重试。
      */
     private fun tapDialogButton(svc: AutoAccessibilityService, node: AccessibilityNodeInfo): Boolean {
+        stepAsideIfCovered(svc, node)
         val gone: () -> Boolean = { !hasCancelDialog(svc) }
         // 1) 无障碍动作（含可点击祖先）→ 手势 → shell，每一步都由 verify 判定
         if (A11yGestures.click(appCtx, svc, node, levels = 2, settleMs = 1200, verify = gone)) {
@@ -745,11 +793,24 @@ object ParagraphRunner {
 
     private fun waitForSubmitButton(svc: AutoAccessibilityService, timeoutMs: Long): AccessibilityNodeInfo? {
         val deadline = System.currentTimeMillis() + timeoutMs
+        var found: AccessibilityNodeInfo? = null
+        var loggedDisabled = false
         while (running && System.currentTimeMillis() < deadline) {
-            findPageSubmit(svc)?.let { return it }
-            sleep(500)
+            val node = findPageSubmit(svc)
+            if (node != null) {
+                found = node
+                // 上传还没落地时页面会把「提交」置灰：能等到可用就等，等不到也照样试
+                val enabled = runCatching { node.isEnabled }.getOrDefault(true)
+                if (enabled) return node
+                if (!loggedDisabled) {
+                    loggedDisabled = true
+                    log("「提交」按钮暂不可用（页面还在处理上传），继续等…")
+                }
+            }
+            sleep(400)
         }
-        return null
+        if (found != null) log("「提交」按钮一直不可用，仍尝试提交")
+        return found
     }
 
     /**
@@ -761,12 +822,12 @@ object ParagraphRunner {
      */
     private fun findPageSubmit(svc: AutoAccessibilityService): AccessibilityNodeInfo? {
         val half = A11yNodes.screenHeight(svc) / 2
-        return submitNodeAt(svc, A11yNodes.Scope.WINDOWS) { y -> y > half }
+        return submitNodeAt(svc, A11yNodes.Scope.WINDOWS, PKG) { y -> y > half }
     }
 
     /** 「确认提交？」弹窗里的「提交」按钮（在屏幕中部，排除底部的页面按钮）。 */
     private fun findSubmitInDialog(svc: AutoAccessibilityService): AccessibilityNodeInfo? =
-        submitNodeAt(svc, A11yNodes.Scope.ALL) { y ->
+        submitNodeAt(svc, A11yNodes.Scope.ALL, null) { y ->
             y > 0 && y < A11yNodes.screenHeight(svc) * 3 / 4
         }
 
@@ -774,21 +835,29 @@ object ParagraphRunner {
      * 在 [scope] 范围内找「提交」文案的节点，用 [accept] 过滤纵坐标，取最靠下的那个。
      *
      * 弹窗按钮和页面按钮文案完全相同，只能靠位置区分；两处都要「最靠下」的那个。
+     * 必须排除本应用自己的窗口 —— 悬浮窗日志里就印着「提交」（「点确认弹窗的「提交」」）。
      */
     private fun submitNodeAt(
         svc: AutoAccessibilityService,
         scope: A11yNodes.Scope,
+        pkg: String?,
         accept: (Int) -> Boolean
-    ): AccessibilityNodeInfo? = A11yNodes.findAll(
-        svc,
-        A11yNodes.NodeQuery(text = "提交", screen = A11yNodes.ScreenFilter.NONE),
-        scope
-    ).mapNotNull { node ->
-        val r = Rect()
-        if (runCatching { node.getBoundsInScreen(r) }.isFailure) return@mapNotNull null
-        if (!accept(r.centerY())) return@mapNotNull null
-        node to r.centerY()
-    }.maxByOrNull { it.second }?.first
+    ): AccessibilityNodeInfo? {
+        val query = A11yNodes.NodeQuery(text = "提交", screen = A11yNodes.ScreenFilter.NONE)
+        val own = appCtx?.packageName
+        val hits = ArrayList<Pair<AccessibilityNodeInfo, Int>>(4)
+        for (root in A11yNodes.roots(svc, scope, pkg)) {
+            val rootPkg = runCatching { root.packageName?.toString() }.getOrNull()
+            if (own != null && rootPkg == own) continue
+            for (node in A11yNodes.findAllIn(root, svc, query, limit = 8)) {
+                val r = Rect()
+                if (runCatching { node.getBoundsInScreen(r) }.isFailure) continue
+                if (!accept(r.centerY())) continue
+                hits.add(node to r.centerY())
+            }
+        }
+        return hits.maxByOrNull { it.second }?.first
+    }
 
     private fun isChaoxing(svc: AutoAccessibilityService): Boolean = A11yNodes.isVisible(svc, PKG)
 
@@ -826,11 +895,46 @@ object ParagraphRunner {
                 }
                 log("干跑：麦克风控件=${boundsOf(svc, findMicControl(svc))}")
                 log("干跑：「$RERECORD」=${boundsOf(svc, findText(svc, RERECORD))}")
-                log("干跑：页面「提交」=${boundsOf(svc, findPageSubmit(svc))}")
+                val submit = findPageSubmit(svc)
+                log("干跑：页面「提交」=${boundsOf(svc, submit)}${coveredTag(svc, submit)}")
+                overlaySelfTest(svc)
                 if (step == Step.UNKNOWN) dumpTree(svc)
             }
         }
         log("干跑模式：只验证读屏与定位，不注入语音、不点屏幕、不提交")
+    }
+
+    /**
+     * 干跑里顺带验证「把悬浮窗挪开」这条路。
+     *
+     * 只动本应用自己的窗口、完全不碰学习通，所以放在干跑里是安全的。覆盖判定必须走
+     * 真实几何：手势落点被自己的面板盖住时点击会被面板吃掉，页面毫无反应也没有报错
+     * ——「确认提交」没点上就是这个问题。
+     */
+    private fun overlaySelfTest(svc: AutoAccessibilityService) {
+        val x = A11yNodes.screenWidth(svc) / 2
+        val y = A11yNodes.screenHeight(svc) / 2
+        if (!A11yGestures.ownWindowCovers(svc, x, y)) {
+            log("干跑：屏幕中心 ($x,$y) 未被悬浮窗挡住，跳过避让自检")
+            return
+        }
+        log("干跑：屏幕中心 ($x,$y) 被悬浮窗挡住，试挪开…")
+        val result = OverlayService.stepAside(x, y)
+        sleep(500)
+        val stillCovered = A11yGestures.ownWindowCovers(svc, x, y)
+        log("干跑：避让结果=$result，挪开后仍被挡住=$stillCovered")
+    }
+
+    /**
+     * 这个控件是不是被本应用悬浮窗盖着。
+     *
+     * 盖住的话坐标点击会被悬浮窗吃掉（页面完全没反应，也没有报错），所以干跑里把它标出来；
+     * 正式流程会自动把面板挪开，见 [stepAsideIfCovered]。
+     */
+    private fun coveredTag(svc: AutoAccessibilityService, node: AccessibilityNodeInfo?): String {
+        if (node == null) return ""
+        val c = A11yNodes.visibleCenter(node, svc) ?: return ""
+        return if (A11yGestures.ownWindowCovers(svc, c.x, c.y)) "  ⚠ 被悬浮窗盖住" else ""
     }
 
     /** 节点可见区域的紧凑描述，用于日志。 */
