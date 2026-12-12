@@ -103,6 +103,20 @@ object MicEngine {
     }
 
     /**
+     * 收尾：摘掉注入策略。
+     *
+     * `AudioPolicy` 是**系统级**的：只要还注册着，任何 App 用被覆盖的录音源都会拿到
+     * 我们喂的数据（电话、录像都算）。所以自动化一结束就拆掉，把影响窗口限制在运行期间。
+     *
+     * 只拆策略、不动 shell 身份 —— 下次运行 [ensure] 会重新部署。
+     */
+    fun release(log: (String) -> Unit) {
+        if (!VirtualMic.isDeployed) return
+        runCatching { VirtualMic.stop() }
+        log("已摘掉虚拟麦注入策略（系统级影响结束）")
+    }
+
+    /**
      * 装配期间的短等待。
      *
      * 不用 `A11ySession.sleep`：这里是**底层装配**，不该依赖业务层的会话对象；

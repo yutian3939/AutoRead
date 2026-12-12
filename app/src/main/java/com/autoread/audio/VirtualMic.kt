@@ -119,55 +119,31 @@ object VirtualMic {
      */
     private const val HEAD_STALL_MS = 2_000L
 
-    private const val PREFS = "virtual_mic"
-    private const val PREF_WIDE_SOURCES = "wide_sources"
-
     /**
-     * 注入任务覆盖的录音源。
+     * 注入任务覆盖的录音源：**全部**能被匹配的源。
      *
-     * 默认只有 [MediaRecorder.AudioSource.DEFAULT] / MIC / VOICE_COMMUNICATION ——
-     * 这三类是目前流程实测走到的源；源越多，策略越容易和系统里其它录音方互相干扰
-     * （早期一次挂 7 个源的版本并不稳）。
+     * 直接用 VirtuMic 的 [AudioMission.DEFAULT_PRESETS]（DEFAULT / MIC / CAMCORDER /
+     * VOICE_RECOGNITION / VOICE_COMMUNICATION / UNPROCESSED / VOICE_PERFORMANCE，共 7 个）。
      *
-     * 但学习通不同练习项可能换录音源（VOICE_RECOGNITION 等）。源不在任务列表里时
-     * 策略不生效，录音会直接落到真实麦克风 —— 症状正是「注入了却录到环境声」。
-     * 用 MIC_WIDE 广播可以验证这个假设：
+     * 为什么不再手挑「已知的几个」：VirtuMic 把每个源各加一条
+     * `RULE_MATCH_ATTRIBUTE_CAPTURE_PRESET` 规则，匹配是 **OR 语义** —— 录音方的源
+     * 落在列表里才吃注入轨，不在列表里就**完全没有注入**，录音直接走真实麦克风，
+     * 而注入端毫无异常（判活通过、播放头照走），只能事后翻日志才知道。
      *
-     *     adb shell am broadcast -n com.autoread/.service.RunReceiver \
-     *       -a com.autoread.MIC_WIDE --ez on true
+     * 2026-12-12 实测：学习通**情景对话**在 REDMI K80 Ultra（Android 17）上报的录音源
+     * 是 CAMCORDER，不在当时手挑的 3 个里；那几轮能出声是靠系统把 CAMCORDER 重映射成
+     * 列表内的源 —— 靠运气命中，于是同一台机器上时好时坏。手挑源等于永远在追，
+     * 所以改成全覆盖。
      *
-     * 改完要重建轨道才生效（见 [setWideSources] 的日志提示）。
+     * 代价必须讲清：AudioPolicy 是**系统级**的。注入期间任何 App 用这 7 个源录音都会
+     * 拿到我们喂的数据（电话、录像也在内）。所以流程结束立刻 [MicEngine.release]
+     * 拆策略，把影响窗口压到自动化运行期间；每轮还会检查录音方的源是否被覆盖
+     * （[uncoveredRecordingSource]），真出现列表外的源会打 ⚠，不用猜。
      */
-    private fun sourcesOf(context: Context): IntArray {
-        val base = intArrayOf(
-            MediaRecorder.AudioSource.DEFAULT,
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION
-        )
-        val wide = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(PREF_WIDE_SOURCES, false)
-        if (!wide) return base
-        return base + intArrayOf(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            MediaRecorder.AudioSource.UNPROCESSED,
-            MediaRecorder.AudioSource.CAMCORDER,
-            MediaRecorder.AudioSource.VOICE_PERFORMANCE
-        )
-    }
-
-    /** 切换宽源模式（调试开关）。**不会**自动重建轨道：先 stop() 再 start() 才生效。 */
-    fun setWideSources(context: Context, on: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(PREF_WIDE_SOURCES, on).apply()
-        Log.i(TAG, "wide sources=$on（需 stop + start 重建轨道后才生效）")
-    }
-
-    fun isWideSources(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(PREF_WIDE_SOURCES, false)
+    private fun sourcesOf(): IntArray = AudioMission.DEFAULT_PRESETS
 
     /** 本次部署声明的录音源（诊断用，例如 `48k sources=DEFAULT,MIC,VOICE_COMMUNICATION`）。 */
-    fun declaredSources(context: Context): String = sourcesOf(context).joinToString(",") { sourceName(it) }
+    fun declaredSources(): String = sourcesOf().joinToString(",") { sourceName(it) }
 
     /**
      * 当前**正在录音的会话**用的 AudioSource。
@@ -189,6 +165,19 @@ object VirtualMic {
             configs.joinToString(",") { "${sourceName(it.audioSource)}(${it.audioSource})" }
         }
     }.getOrElse { "查询失败:${it.javaClass.simpleName}" }
+
+    /**
+     * 当前有活动录音、但它的源**没有**被注入任务覆盖时，返回那个源名。
+     *
+     * 这种情况注入轨喂不到录音方，页面录到的是真实环境声；注入端却完全正常
+     * （判活通过、播放头照走），所以只能靠这一条判断。
+     */
+    fun uncoveredRecordingSource(context: Context): String? = runCatching {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val configs = am.activeRecordingConfigurations ?: return null
+        val declared = sourcesOf()
+        configs.firstOrNull { it.audioSource !in declared }?.let { sourceName(it.audioSource) }
+    }.getOrNull()
 
     /** AudioSource 常量名，日志里比数字好读。 */
     private fun sourceName(src: Int): String = when (src) {
@@ -223,7 +212,7 @@ object VirtualMic {
             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
             .build()
 
-        val sources = sourcesOf(context)
+        val sources = sourcesOf()
         Log.i(TAG, "mission sources=${sources.joinToString(", ") { sourceName(it) }}")
         val mission = AudioMission(format, sources)
 

@@ -130,6 +130,8 @@ object ParagraphRunner {
         } catch (t: Throwable) {
             log("运行异常：${t.javaClass.simpleName}${t.message?.let { "：$it" }.orEmpty()}")
         } finally {
+            // 收尾一定要摘策略：AudioPolicy 是系统级的，留着会影响其它 App 的录音
+            MicEngine.release(::log)
             running = false
         }
     }

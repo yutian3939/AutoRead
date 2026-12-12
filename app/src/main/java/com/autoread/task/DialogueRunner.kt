@@ -295,14 +295,18 @@ object DialogueRunner {
             // 所以按下之后再延迟一点才开始注入，并把这个延迟算进 holdMs。
             val injector = Thread({
                 sleep(INJECT_DELAY_MS)
+                // 先注入再诊断：诊断走系统查询，绝不能拖慢注入（延迟会切掉句子开头）
+                VirtualMic.playPcm(pcm)
                 // 就在录音真正开始采集的这一刻记录：录音方用的是哪个 AudioSource。
                 // 注入任务只对声明过的源生效，录音方换了源就会「注入了却录到环境声」，
                 // 而此时注入端一切正常（判活通过、播放头照走），只能靠这行日志区分。
                 log(
                     "录音源诊断：页面当前录音源=${VirtualMic.activeRecordingSources(ctx)}，" +
-                        "注入任务声明=${VirtualMic.declaredSources(ctx)}"
+                        "注入任务声明=${VirtualMic.declaredSources()}"
                 )
-                VirtualMic.playPcm(pcm)
+                VirtualMic.uncoveredRecordingSource(ctx)?.let {
+                    log("⚠ 录音源 $it 不在注入任务里，这一轮可能录到真实环境声")
+                }
             }, "dialogue-inject").apply {
                 isDaemon = true
                 start()
@@ -353,6 +357,8 @@ object DialogueRunner {
             val svc = AutoAccessibilityService.instance
             if (svc != null) endPractice(svc)
         }
+        // 摘掉系统级注入策略：运行结束后不该再影响其它 App 的录音
+        if (!dryRun) MicEngine.release(::log)
         finish()
     }
 

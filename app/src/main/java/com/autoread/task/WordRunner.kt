@@ -287,6 +287,8 @@ object WordRunner {
 
         // 统一收尾：读完所有词后检测「已完成」提示，有就提交
         finalizeSubmission(ctx)
+        // 摘掉系统级注入策略：运行结束后不该再影响其它 App 的录音
+        MicEngine.release(::log)
         running = false
         log("运行结束")
     }
