@@ -65,6 +65,10 @@ object WordRunner {
 
     private var thread: Thread? = null
 
+    /** 供手势的 shell 兜底通道使用（`input tap` 需要 Context）。 */
+    @Volatile
+    private var appCtx: Context? = null
+
     fun recentLogLines(): List<String> = LogBus.recentLines()
 
     fun addLogListener(listener: (String) -> Unit) = LogBus.addListener(listener)
@@ -88,6 +92,7 @@ object WordRunner {
         this.reviewAfterComplete = TaskSettings.reviewAfterComplete(context)
         this.autoSubmit = TaskSettings.autoSubmit(context)
         this.skipDemoWait = TaskSettings.skipDemoWait(context)
+        appCtx = context.applicationContext
         session = A11ySession(context.applicationContext, TAG) { running }
         log(
             "设置：最低分 ${threshold.toInt()}，回读=$reviewAfterComplete，" +
@@ -190,6 +195,7 @@ object WordRunner {
 
             if (dryRun) {
                 log("单词=${page.word} 进度=${page.index}/${page.total} 分数=${page.score} 按钮=${page.button?.let { "${it.centerX()},${it.centerY()}" } ?: "兜底"} completed=${page.completed}")
+                logArrowProbe(svc)
                 sleep(2000)
                 continue
             }
@@ -1074,13 +1080,15 @@ object WordRunner {
         var after = before
         var clickedArrow = false
 
-        // 优先点「下一页」箭头（Next slide），比滑动稳定
-        for (i in 0 until 3) {
-            if (!clickNextArrow(svc)) break
+        // 优先点「下一页」箭头（Next slide），比滑动稳定。
+        // 三种通道逐级尝试：无障碍动作 → 真实手势 → shell input。每步都拿页码验证。
+        for (channel in ArrowChannel.entries) {
+            if (!clickArrow(svc, "Next slide", channel)) continue
             clickedArrow = true
             sleep(1400)
             after = readPageFresh(svc).index
             if (after != before) break
+            log("「${channel.label}」点击后页码仍是 $after，换下一种点击方式")
         }
 
         if (after == before) {
@@ -1107,31 +1115,134 @@ object WordRunner {
         log("手动翻页：$before → $after")
     }
 
-    private fun clickNextArrow(svc: AutoAccessibilityService): Boolean =
-        clickArrow(svc, "Next slide")
+    /** 点箭头的三条通道，按顺序逐级降级。 */
+    private enum class ArrowChannel(val label: String) {
+        /** 无障碍动作：多数机型够用，也最省事。 */
+        ACTION("无障碍动作"),
 
-    private fun clickPrevArrow(svc: AutoAccessibilityService): Boolean =
-        clickArrow(svc, "Previous slide")
+        /**
+         * 真实手势点击。
+         *
+         * K80 上学习通轮播箭头是 WebView 里的 JS 元素，节点 `isClickable=false`，
+         * `ACTION_CLICK` 直接返回 false；只有真的在屏幕上按一下才会翻页。
+         */
+        GESTURE("手势"),
+
+        /** Shizuku `input tap` 兜底（无障碍手势被系统拒时）。 */
+        SHELL("shell");
+    }
 
     /**
-     * 点轮播箭头。
+     * 找轮播箭头。
      *
      * **visibleOnly 必须为 false**：学习通轮播的 `Next slide` / `Previous slide`
      * 按钮 `isVisibleToUser` 实测是 false（原始实现也只校验了 bounds，没查可见性）。
+     * 先按水平过滤找；找不到再放宽到「只要求 bounds 有效」，否则一台机器上节点
+     * 只要稍微压线就整条翻页链路失效。
      */
-    private fun clickArrow(svc: AutoAccessibilityService, desc: String): Boolean {
-        val root = A11yNodes.appRoot(svc, CHAOXING_PACKAGE) ?: return false
-        val node = A11yNodes.findIn(
-            root, svc,
-            A11yNodes.NodeQuery(
-                desc = desc,
-                visibleOnly = false,
-                screen = A11yNodes.ScreenFilter.HORIZONTAL
+    private fun findArrow(svc: AutoAccessibilityService, desc: String): AccessibilityNodeInfo? {
+        val root = A11yNodes.appRoot(svc, CHAOXING_PACKAGE) ?: return null
+        for (filter in arrayOf(
+            A11yNodes.ScreenFilter.HORIZONTAL,
+            A11yNodes.ScreenFilter.NONE
+        )) {
+            val node = A11yNodes.findIn(
+                root, svc,
+                A11yNodes.NodeQuery(
+                    desc = desc,
+                    visibleOnly = false,
+                    screen = filter
+                )
             )
-        ) ?: return false
-        return runCatching {
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }.getOrDefault(false)
+            if (node != null) return node
+        }
+        return null
+    }
+
+    /**
+     * 用指定通道点箭头。
+     *
+     * @return true 表示这条通道「发出去了」（不代表页面已翻页，调用方用页码验证）。
+     */
+    private fun clickArrow(
+        svc: AutoAccessibilityService,
+        desc: String,
+        channel: ArrowChannel
+    ): Boolean {
+        val node = findArrow(svc, desc) ?: run {
+            log("没找到「$desc」箭头（水平过滤与全范围都没命中）")
+            return false
+        }
+        val r = A11yNodes.visibleBounds(node, svc)
+        val clickable = runCatching { node.isClickable }.getOrDefault(false)
+        val center = A11yNodes.visibleCenter(node, svc)
+        return when (channel) {
+            ArrowChannel.ACTION -> runCatching {
+                node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }.getOrDefault(false).also { ok ->
+                log("箭头「$desc」无障碍动作=$ok bounds=$r clickable=$clickable")
+            }
+
+            ArrowChannel.GESTURE -> {
+                if (center == null) {
+                    log("箭头「$desc」没有可见区域，手势通道跳过（bounds=$r）")
+                    false
+                } else {
+                    A11yGestures.tap(svc, center.x, center.y).also { ok ->
+                        log("箭头「$desc」手势点 (${center.x},${center.y})=$ok bounds=$r")
+                    }
+                }
+            }
+
+            ArrowChannel.SHELL -> {
+                if (center == null) false else {
+                    shellTap(center.x, center.y).also { ok ->
+                        log("箭头「$desc」shell点 (${center.x},${center.y})=$ok")
+                    }
+                }
+            }
+        }
+    }
+
+    /** shell 兜底点击：拿不到 Context（流程已收尾）时直接放弃。 */
+    private fun shellTap(x: Int, y: Int): Boolean {
+        val ctx = appCtx ?: return false
+        return A11yGestures.shellTap(ctx, x, y)
+    }
+
+    /**
+     * 下一页箭头：三条通道依次试，第一条「发出去了」就停。
+     *
+     * 用于不需要页码验证的场合（例如推进到完成页）；需要验证的翻页见 [turnPage]。
+     */
+    private fun clickNextArrow(svc: AutoAccessibilityService): Boolean =
+        ArrowChannel.entries.any { clickArrow(svc, "Next slide", it) }
+
+    /** 上一页箭头，同上。 */
+    private fun clickPrevArrow(svc: AutoAccessibilityService): Boolean =
+        ArrowChannel.entries.any { clickArrow(svc, "Previous slide", it) }
+
+    /**
+     * 干跑时打印两个轮播箭头的定位细节（只读，不点）。
+     *
+     * 「手动翻页点不到」只能靠这些数字判断：节点有没有找到、bounds 有没有效、
+     * 是否 clickable、可见区域在哪。不同机型表现不同（k100 能直接点，k80 不能）。
+     */
+    private fun logArrowProbe(svc: AutoAccessibilityService) {
+        for (desc in arrayOf("Next slide", "Previous slide")) {
+            val node = findArrow(svc, desc)
+            if (node == null) {
+                log("干跑：箭头「$desc」未找到")
+                continue
+            }
+            val r = A11yNodes.visibleBounds(node, svc)
+            val center = A11yNodes.visibleCenter(node, svc)
+            log(
+                "干跑：箭头「$desc」bounds=$r 可见中心=${center ?: "无"} " +
+                    "clickable=${runCatching { node.isClickable }.getOrDefault(false)} " +
+                    "visibleToUser=${runCatching { node.isVisibleToUser }.getOrDefault(false)}"
+            )
+        }
     }
 
     /** 读页面前先轻点空白处刷新 WebView 无障碍树，再连读两次取后一次。 */
