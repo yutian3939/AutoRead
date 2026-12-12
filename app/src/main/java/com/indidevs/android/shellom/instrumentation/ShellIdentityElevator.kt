@@ -48,11 +48,24 @@ class ShellIdentityElevator {
 
         val permissions = permissionsString.split(",").map { it.trim() }.toTypedArray()
 
+        // ★ 关键：必须带上 FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES ★
+        //
+        // `instrumentation.uiAutomation`（无参 getter）等价于 flags = 0，
+        // 而 UiAutomation 的默认行为是**解绑所有无障碍服务**。实测：
+        // 提权前 `Bound services` 有 4 个，提权后变成 `{}` —— 全部掉线。
+        //
+        // 这也正是「虚拟麦和无障碍不能共存」的真正原因，与音频本身无关。
+        // 官方文档对 FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES 的说明是
+        // "existing accessibility services should continue to run"，
+        // 带上它之后提权与无障碍可以并存，也就不需要在两者之间反复 release。
         val uiAutomation = try {
-            instrumentation.uiAutomation
+            instrumentation.getUiAutomation(
+                android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
+            )
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to get UiAutomation", e)
-            null
+            Log.e(TAG, "Failed to get UiAutomation (with DONT_SUPPRESS flag)", e)
+            // 退回旧行为：至少保证提权本身能成
+            runCatching { instrumentation.uiAutomation }.getOrNull()
         }
 
         if (uiAutomation != null) {
@@ -67,10 +80,14 @@ class ShellIdentityElevator {
         // Signal readiness back to the Provider in the app process
         ElevationOrchestrator.signalReady()
 
-        // Keep the adopted identity until the app has deployed the virtual mic,
-        // then finish instrumentation so that AccessibilityService can bind.
-        Log.d(TAG, "Elevation successful. Waiting for release...")
-        ElevationRelease.await(30_000)
+        // 常驻持有身份，直到显式 release。
+        //
+        // 原来这里是 `await(30_000)`：30 秒后自动返回、instrumentation 退出、
+        // 身份失效 —— 表现就是「跑两三个词之后虚拟麦失效、录到真实环境音」。
+        // 现在无障碍可以和提权共存（见 UiAutomation 的 DONT_SUPPRESS flag），
+        // 所以没有理由再限时交出身份。
+        Log.d(TAG, "Elevation successful. Holding identity until explicit release...")
+        ElevationRelease.await()
         Log.d(TAG, "Release received. Instrumentation finishing.")
     }
 }
