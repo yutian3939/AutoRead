@@ -8,6 +8,7 @@ import com.autoread.a11y.A11yGestures
 import com.autoread.a11y.A11yNodes
 import com.autoread.a11y.A11ySession
 import com.autoread.audio.MicEngine
+import com.autoread.audio.TtsEngine
 import com.autoread.audio.VirtualMic
 import com.autoread.audio.WordAudio
 import com.autoread.core.LogBus
@@ -67,6 +68,30 @@ object WordRunner {
     @Volatile
     private var arrowPref: TaskSettings.ArrowClick = TaskSettings.ArrowClick.AUTO
 
+    /** 同一词最多尝试次数（含首读）。 */
+    @Volatile
+    private var retryCount: Int = 3
+
+    /** 备用语音渠道；空表示未选择。 */
+    @Volatile
+    private var altProvider: String = ""
+
+    /** 重读时是否改用备用渠道。 */
+    @Volatile
+    private var altOnRetry: Boolean = false
+
+    /** 从第几次尝试起改用备用渠道（2..N，含该次）。 */
+    @Volatile
+    private var altRetryStart: Int = 2
+
+    /** 上次得分低于 [altLowScoreM] 时改用备用渠道。 */
+    @Volatile
+    private var altOnLowScore: Boolean = false
+
+    /** 备用渠道的低分阈值 M。 */
+    @Volatile
+    private var altLowScoreM: Double = 60.0
+
     private var thread: Thread? = null
 
     /** 供手势的 shell 兜底通道使用（`input tap` 需要 Context）。 */
@@ -97,11 +122,19 @@ object WordRunner {
         this.autoSubmit = TaskSettings.autoSubmit(context)
         this.skipDemoWait = TaskSettings.skipDemoWait(context)
         this.arrowPref = TaskSettings.arrowClick(context)
+        this.retryCount = TaskSettings.wordRetryCount(context)
+        this.altProvider = TaskSettings.wordAltProvider(context)
+        this.altOnRetry = TaskSettings.wordAltOnRetry(context)
+        this.altRetryStart = TaskSettings.wordAltRetryStart(context).coerceAtMost(this.retryCount)
+        this.altOnLowScore = TaskSettings.wordAltOnLowScore(context)
+        this.altLowScoreM = TaskSettings.wordAltLowScore(context)
         appCtx = context.applicationContext
         session = A11ySession(context.applicationContext, TAG) { running }
         log(
             "设置：最低分 ${threshold.toInt()}，回读=$reviewAfterComplete，" +
-                "自动提交=$autoSubmit，跳过示范等待=$skipDemoWait，翻页点击=${arrowPref.label}"
+                "自动提交=$autoSubmit，跳过示范等待=$skipDemoWait，翻页点击=${arrowPref.label}，" +
+                "最多尝试 $retryCount 次，备用渠道=${if (altProvider.isBlank()) "未选择" else TtsEngine.labelOf(altProvider)}" +
+                "（重读第≥${altRetryStart.coerceAtMost(retryCount)}次=$altOnRetry，低分<${altLowScoreM.toInt()}=$altOnLowScore）"
         )
         running = true
         thread = Thread({ loop(context.applicationContext) }, "word-runner").apply { start() }
@@ -364,10 +397,11 @@ object WordRunner {
         expectAdvance: Boolean = true
     ): Boolean {
         val word = page.word ?: return false
+        val attempts = retryCount.coerceAtLeast(1)
+        // 上次读到的分数（页面已有分或本轮评分结果），用于「低分切备用渠道」判断
+        var lastScore: Double? = page.score
 
-        val holdMs = ((pcm.size * 1000L) / VirtualMic.SAMPLE_RATE + 1000L).coerceIn(3000L, 6000L)
-
-        repeat(3) { i ->
+        repeat(attempts) { i ->
             if (!running) return false
             val cur = readPage(svc)
             // 页面已经翻到别的词了：结束当前词的重复朗读
@@ -400,18 +434,38 @@ object WordRunner {
                 }
             }
 
+            // 是否改用备用渠道：第 K 次尝试起（K 取与尝试上限的较小值），或上次得分低于 M
+            val last = lastScore
+            val retryStart = altRetryStart.coerceAtMost(attempts).coerceAtLeast(2)
+            val useAlt = altProvider.isNotBlank() && (
+                (altOnRetry && i + 1 >= retryStart) ||
+                    (altOnLowScore && last != null && last < altLowScoreM)
+                )
+            var pcmNow = pcm
+            if (useAlt) {
+                val alt = WordAudio.pcm(ctx, word, altProvider)
+                if (alt != null) {
+                    pcmNow = alt
+                    log("第 ${i + 1} 次尝试改用备用渠道：${TtsEngine.labelOf(altProvider)}")
+                } else {
+                    log("备用渠道「${TtsEngine.labelOf(altProvider)}」取发音失败，仍用主渠道")
+                }
+            }
+            val holdMs = ((pcmNow.size * 1000L) / VirtualMic.SAMPLE_RATE + 1000L)
+                .coerceIn(3000L, 6000L)
+
             val beforeSig = cur.texts.joinToString("|")
-            log("第 ${i + 1} 次尝试 ${cur.word}：长按 ${holdMs}ms @($bx,$by)")
+            log("第 ${i + 1}/$attempts 次尝试 ${cur.word}：长按 ${holdMs}ms @($bx,$by)")
 
             // 按下前的最后一道检查。ensureBeforeSpeak 只在每个词开头查一次，
-            // 而重读最多 3 次、中间隔着十几秒，麦克风有可能在这段时间里失效。
+            // 而重读最多 N 次、中间隔着十几秒，麦克风有可能在这段时间里失效。
             // 一旦失效还照常长按，录进去的是真实环境音 —— 分数只有十几分，日志却看不出异常。
             if (!VirtualMic.isHealthy() && !MicEngine.ensureBeforeSpeak(ctx, ::log)) {
                 log("长按前麦克风不可用，本轮跳过该词")
                 return false
             }
 
-            VirtualMic.playPcm(pcm)
+            VirtualMic.playPcm(pcmNow)
             sleep(60)
             longPress(svc, bx, by, holdMs)
             sleep(holdMs + 200)
@@ -430,8 +484,12 @@ object WordRunner {
                     log("已自动翻页（≥ ${threshold.toInt()}）")
                     return true
                 }
-                is Outcome.LowScore -> log("得分 ${outcome.score} < ${threshold.toInt()}，重读")
+                is Outcome.LowScore -> {
+                    lastScore = outcome.score
+                    log("得分 ${outcome.score} < ${threshold.toInt()}，重读")
+                }
                 is Outcome.HighScore -> {
+                    lastScore = outcome.score
                     if (!expectAdvance) {
                         log("得分 ${outcome.score} ≥ ${threshold.toInt()}，通过")
                         return true
@@ -449,7 +507,7 @@ object WordRunner {
             }
         }
         if (!expectAdvance) {
-            log("回读 3 次仍未达到 ${threshold.toInt()} 分，跳过该词")
+            log("回读 $attempts 次仍未达到 ${threshold.toInt()} 分，跳过该词")
             return true
         }
         // 最后一轮读完不要立刻翻页：等评分落定（「长按说话」恢复）后再按真实分数决定。
@@ -470,7 +528,7 @@ object WordRunner {
             log("最后一词未达标，结束")
             return true
         }
-        log("3 次后仍未达到 ${threshold.toInt()} 分，翻页")
+        log("$attempts 次后仍未达到 ${threshold.toInt()} 分，翻页")
         turnPage(svc, settled.index)
         return true
     }

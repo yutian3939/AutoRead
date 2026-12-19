@@ -56,6 +56,10 @@ object TtsEngine {
         "有道发音（单词最准）"
     )
 
+    /** 方案值 → 界面文案；未知值原样返回。 */
+    fun labelOf(provider: String): String =
+        PROVIDER_LABELS.getOrNull(PROVIDER_VALUES.indexOf(provider)) ?: provider
+
     /** 兼容旧值：早期把接口拆成 openai / api，现在统一为「跟随语言模型」。 */
     fun normalizeProvider(value: String?): String {
         val v = value?.trim().orEmpty()

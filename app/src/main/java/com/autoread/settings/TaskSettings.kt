@@ -13,6 +13,12 @@ object TaskSettings {
     private const val KEY_SKIP_DEMO_WAIT = "skip_demo_wait"
     private const val KEY_WORD_TTS_PROVIDER = "word_tts_provider"
     private const val KEY_ARROW_CHANNEL = "arrow_click_channel"
+    private const val KEY_WORD_RETRY_COUNT = "word_retry_count"
+    private const val KEY_WORD_ALT_PROVIDER = "word_alt_tts_provider"
+    private const val KEY_WORD_ALT_ON_RETRY = "word_alt_on_retry"
+    private const val KEY_WORD_ALT_RETRY_START = "word_alt_retry_start"
+    private const val KEY_WORD_ALT_ON_LOW_SCORE = "word_alt_on_low_score"
+    private const val KEY_WORD_ALT_LOW_SCORE = "word_alt_low_score_threshold"
     private const val KEY_PARA_TTS_PROVIDER = "para_tts_provider"
     private const val KEY_PARA_TAIL_SECONDS = "para_tail_seconds"
     private const val KEY_PARA_AUTO_UPLOAD = "para_auto_upload"
@@ -142,5 +148,55 @@ object TaskSettings {
 
     fun setParagraphAutoSubmit(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean(KEY_PARA_AUTO_SUBMIT, value).apply()
+    }
+
+    // ------------------------------------------------------------ 单词跟读 · 重读与备用渠道
+
+    /** 同一词最多尝试次数（含首读），范围 1~10，默认 3。 */
+    fun wordRetryCount(context: Context): Int =
+        prefs(context).getInt(KEY_WORD_RETRY_COUNT, 3).coerceIn(1, 10)
+
+    fun setWordRetryCount(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_WORD_RETRY_COUNT, value.coerceIn(1, 10)).apply()
+    }
+
+    /** 备用语音渠道（[TtsEngine.PROVIDER_VALUES] 之一）；空字符串表示未选择。 */
+    fun wordAltProvider(context: Context): String =
+        prefs(context).getString(KEY_WORD_ALT_PROVIDER, "") ?: ""
+
+    fun setWordAltProvider(context: Context, value: String) {
+        prefs(context).edit().putString(KEY_WORD_ALT_PROVIDER, value).apply()
+    }
+
+    /** 从第几次尝试起改用备用渠道（2..10，含该次，默认 2；实际生效取与重读上限的较小值）。 */
+    fun wordAltRetryStart(context: Context): Int =
+        prefs(context).getInt(KEY_WORD_ALT_RETRY_START, 2).coerceIn(2, 10)
+
+    fun setWordAltRetryStart(context: Context, value: Int) {
+        prefs(context).edit().putInt(KEY_WORD_ALT_RETRY_START, value.coerceIn(2, 10)).apply()
+    }
+
+    /** 第 2~N 次重读时是否改用备用渠道。 */
+    fun wordAltOnRetry(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_WORD_ALT_ON_RETRY, false)
+
+    fun setWordAltOnRetry(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_WORD_ALT_ON_RETRY, value).apply()
+    }
+
+    /** 上次得分低于 [wordAltLowScore] 时是否改用备用渠道。 */
+    fun wordAltOnLowScore(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_WORD_ALT_ON_LOW_SCORE, false)
+
+    fun setWordAltOnLowScore(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(KEY_WORD_ALT_ON_LOW_SCORE, value).apply()
+    }
+
+    /** 低分阈值 M（低于它视为低分），范围 50~100，默认 60。 */
+    fun wordAltLowScore(context: Context): Double =
+        prefs(context).getFloat(KEY_WORD_ALT_LOW_SCORE, 60f).toDouble().coerceIn(50.0, 100.0)
+
+    fun setWordAltLowScore(context: Context, value: Double) {
+        prefs(context).edit().putFloat(KEY_WORD_ALT_LOW_SCORE, value.toFloat().coerceIn(50f, 100f)).apply()
     }
 }
