@@ -146,16 +146,19 @@ Shizuku 已授权
 
 环境：
 
-- JDK 17
-- Android SDK 36（compileSdk 36，minSdk 29，targetSdk 34）
-- Gradle 8.14.3 / AGP 8.13.2 / Kotlin 2.4
+- JDK 17+（本机已用 JDK 21 验证）
+- Android SDK 36（compileSdk 36，minSdk 29，targetSdk 34；需 `platforms;android-36`、`build-tools;35.0.0`（AGP 8.13.2 默认）与 `platform-tools`）
+- Gradle 8.14.4（wrapper）/ AGP 8.13.2 / Kotlin 2.4.21
 
 命令：
 
 ```bash
-./gradlew :app:assembleDebug
+./gradlew :app:assembleDebug      # Windows: gradlew.bat
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+`JAVA_HOME` / `ANDROID_HOME` 都没配置时，在仓库根目录建 `local.properties` 写
+`sdk.dir=<SDK 绝对路径>`（该文件已被 `.gitignore` 忽略）。
 
 设备准备（一次性）：
 

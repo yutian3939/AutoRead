@@ -4,11 +4,12 @@
 
 ## 开发环境约定（重要）
 
-- 所有工具链都在项目根目录的 `.dev_env/`，该目录已被 `.gitignore` 忽略，**不要提交其中的任何文件**。
-- 不要假设本机装有全局 JDK / Gradle / Android SDK / Kotlin 插件；构建一律使用 `.dev_env/build.ps1`。
-- 脚本位置：`.dev_env/build.ps1`。它从脚本所在目录推导 `jdk/`、`sdk/`、`gradle/`、`gradle-home/`，不要在脚本里写死 `C:\Users\...` 之类的路径。
-- 已安装组件：JDK 17、Gradle 8.13、Android SDK `platform-tools`、`platforms;android-36`、`build-tools;35.0.0`。
-- 首次联网构建后，依赖缓存在 `.dev_env/gradle-home/`；后续可加 `--offline` 离线构建。
+- 构建走仓库自带的 Gradle wrapper（`gradlew` / `gradlew.bat`），分发包固定 8.14.4，**不要用系统 Gradle**（本机未装）。
+- 工具链用本机全局安装：JDK 17+（本机 `JAVA_HOME` = `C:\Users\Acer\.jdks\jdk-21`，JDK 21）、Android SDK（本机 `ANDROID_HOME` = `C:\Users\Acer\AppData\Local\Android\Sdk`）。旧的 `.dev_env/` 内置工具链已不再使用。
+- 本机 SDK 已装组件：`platforms;android-35`、`android-36`、`android-37.2`，`build-tools;35.0.0`、`36.0.0`、`37.0.0`，`platform-tools` 37.0.3，`cmdline-tools;latest`，`ndk;28.2.13676358`，`cmake;3.22.1`。本项目构建实际只用 `platforms;android-36` + `build-tools;35.0.0`（AGP 8.13.2 默认，无需另行指定）+ `platform-tools`，多装的平台/工具链不影响构建。
+- 查询/安装 SDK 组件用 `cmdline-tools/latest/bin/android`（新 CLI，`android sdk ...`）；`sdkmanager` 已废弃，仍可用但会打警告。
+- 若 `JAVA_HOME` / `ANDROID_HOME` 未设置，在仓库根目录建 `local.properties` 写 `sdk.dir=<SDK 绝对路径>`（已被 `.gitignore` 忽略，**不要提交**）。
+- 依赖缓存在全局 `~/.gradle`；依赖拉全后可加 `--offline` 离线构建。
 - 下载或安装大文件优先给出命令让用户本机执行；不要自行尝试镜像或代理。
 
 ## 常用命令
@@ -17,12 +18,11 @@
 
 ```powershell
 # 构建 Debug APK
-.\.dev_env\build.ps1 --no-daemon :app:assembleDebug
+.\gradlew.bat --no-daemon :app:assembleDebug       # Linux/macOS 用 ./gradlew
 
-# 使用项目内的 adb，不用全局 adb
-.\.dev_env\sdk\platform-tools\adb.exe devices
-.\.dev_env\sdk\platform-tools\adb.exe install -r app\build\outputs\apk\debug\app-debug.apk
-.\.dev_env\sdk\platform-tools\adb.exe shell am start -n com.autoread/.MainActivity
+# 装到手机（adb 来自 Android SDK platform-tools，已在 PATH）
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb shell am start -n com.autoread/.MainActivity
 ```
 
 ## 调试入口
@@ -40,4 +40,4 @@
 - 用户偏好分阶段交付：一次只实现一个能力，完成后先自测并给出验证结果，等用户人工确认再继续。
 - 不要擅自升级 Kotlin / AGP / Gradle 版本。首次构建出现 Gradle 版本废弃警告但未失败时不需要处理；只有真的报出兼容性错误才按报错调整。
 - `.codebuddy/` 是项目数据目录，不是临时缓存，不要删除。
-- Skill 按通用约定放在仓库根目录 `.agents/skills/`；`code-review/` 只放说明、许可证和安装脚本。两者都可随仓库上传给同事，不要把 `.dev_env/` 内容或任何 API Key 放进去。
+- Skill 按通用约定放在仓库根目录 `.agents/skills/`；`code-review/` 只放说明、许可证和安装脚本。两者都可随仓库上传给同事，不要把本地工具链内容或任何 API Key 放进去。

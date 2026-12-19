@@ -135,20 +135,23 @@ app/src/main/java/com/autoread/
 
 ## 构建
 
-工具链放在项目内 `.dev_env/`，不依赖全局安装：
+用仓库自带的 Gradle wrapper，工具链用本机已安装的 JDK 与 Android SDK：
 
 ```powershell
-.\.dev_env\build.ps1 --no-daemon :app:assembleDebug
+.\gradlew.bat --no-daemon :app:assembleDebug   # Linux/macOS: ./gradlew
 ```
 
-- JDK 17、Android SDK 36、Gradle 8.13 位于 `.dev_env/`
-- AGP 8.13 / Kotlin 2.4
+- JDK 17+（`JAVA_HOME`）、Android SDK 36（`ANDROID_HOME`，需 `platforms;android-36`、`build-tools;35.0.0` 与 `platform-tools`）
+- Gradle 8.14.4（wrapper 自动下载分发）、AGP 8.13.2、Kotlin 2.4.21
+- `JAVA_HOME` / `ANDROID_HOME` 都没设时，在仓库根目录建 `local.properties`：`sdk.dir=C:/Android/Sdk`（该文件不入库）
+
+产物在 `app/build/outputs/apk/debug/app-debug.apk`。
 
 > 仓库内置共享调试签名 `app/autoread-debug.keystore`，`debug` 构建会自动使用，
 > 因此所有贡献者构建出的 APK 签名一致、可互相覆盖安装。该密钥仅供开发调试，
 > 不具备保密性，请勿用于正式发布。
 
-首次联网构建后，后续可加 `--offline` 离线构建。
+依赖缓存在全局 `~/.gradle`，拉全后可加 `--offline` 离线构建。
 
 > 需要 `debuggable=true`：`am instrument` 提权要求目标包可调试。
 
